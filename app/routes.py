@@ -1,9 +1,8 @@
 from decimal import Decimal
-from time import time
 
 from dateutil.relativedelta import relativedelta
-from flask import Blueprint, abort, current_app, flash, jsonify, redirect, render_template, request, session, url_for
-from flask_login import current_user, login_required, login_user, logout_user
+from flask import Blueprint, abort, current_app, flash, jsonify, redirect, render_template, request, url_for
+from flask_login import current_user, login_required
 from sqlalchemy.exc import IntegrityError
 
 from .extensions import db
@@ -14,6 +13,7 @@ from .schema_migrations import (
     LEGACY_OWNER_USERNAME,
     is_legacy_owner,
 )
+from .sessions import revoke_sessions, start_session
 
 bp = Blueprint("main", __name__)
 
@@ -176,10 +176,7 @@ def login():
         if user is None or not user.check_password(form.password.data):
             flash("Invalid username or password.")
             return redirect(url_for("main.login"))
-        session.clear()
-        login_user(user, remember=False, fresh=True)
-        session["auth_method"] = "password"
-        session["local_authenticated_at"] = int(time())
+        start_session(user, "password")
         return redirect(url_for("main.months"))
     return render_template(
         "login.html",
@@ -194,8 +191,7 @@ def login():
 @bp.route("/logout", methods=["POST"])
 @login_required
 def logout():
-    session.clear()
-    logout_user()
+    revoke_sessions(everywhere=request.form.get("scope") == "all")
     return redirect(url_for("main.login"))
 
 

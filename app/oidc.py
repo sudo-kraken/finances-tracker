@@ -9,12 +9,13 @@ from urllib.parse import urlsplit
 
 from authlib.integrations.flask_client import OAuth
 from flask import Blueprint, abort, current_app, flash, redirect, render_template, session, url_for
-from flask_login import current_user, login_required, login_user
+from flask_login import current_user, login_required
 from sqlalchemy.exc import IntegrityError
 
 from .extensions import db
 from .models import Month, OidcIdentity, RegistrationGate, User, utc_now
 from .schema_migrations import LEGACY_OWNER_PASSWORD_HASH, LEGACY_OWNER_USERNAME, is_legacy_owner
+from .sessions import start_session
 
 bp = Blueprint("oidc", __name__, url_prefix="/auth/oidc")
 
@@ -470,9 +471,7 @@ def _recent_local_authentication() -> bool:
 
 
 def _log_in(user: User):
-    session.clear()
-    login_user(user, remember=False, fresh=True)
-    session["auth_method"] = "oidc"
+    start_session(user, "oidc")
     flash(f"Signed in with {current_app.config['OIDC_DISPLAY_NAME']}.", "success")
     return redirect(url_for("main.months"))
 

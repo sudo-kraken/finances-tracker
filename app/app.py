@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import os
 
-from flask import Flask, flash, redirect, session, url_for
-from flask_login import current_user, logout_user
+from flask import Flask, flash, g, redirect, url_for
+from flask_login import current_user
 from sqlalchemy import event
 
 from .config import Config
 from .extensions import csrf, db, login_manager
+from .sessions import revoke_sessions
 
 
 def create_app(config_overrides: dict | None = None) -> Flask:
@@ -60,9 +61,8 @@ def create_app(config_overrides: dict | None = None) -> Flask:
 
     @app.before_request
     def enforce_oidc_only_sessions():
-        if app.config["OIDC_ONLY"] and current_user.is_authenticated and session.get("auth_method") != "oidc":
-            session.clear()
-            logout_user()
+        if current_user.is_authenticated and app.config["OIDC_ONLY"] and g.auth_session.auth_method != "oidc":
+            revoke_sessions()
             flash(f"Sign in with {app.config['OIDC_DISPLAY_NAME']} to continue.", "warning")
             return redirect(url_for("main.login"))
         return None

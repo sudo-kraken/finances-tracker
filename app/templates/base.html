@@ -36,6 +36,14 @@
               </button>
             </form>
           </li>
+          <li class="nav-item">
+            <form method="post" action="{{ url_for('main.logout') }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button class="nav-link btn btn-outline-light me-2" name="scope" value="all" type="submit">
+                Sign out everywhere
+              </button>
+            </form>
+          </li>
           {% else %}
           <li class="nav-item">
             <a class="nav-link btn btn-outline-light me-2" href="{{ url_for('main.login') }}">
