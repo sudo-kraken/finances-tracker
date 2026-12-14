@@ -4,6 +4,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 from flask import redirect
+from flask import session as flask_session
 
 ISSUER = "https://id.example.com"
 REDIRECT_URI = "https://finances.example.com/auth/oidc/callback"
@@ -390,12 +391,17 @@ def test_enabling_oidc_only_ends_an_existing_password_session(oidc_app):
 
 
 def test_enabling_oidc_only_keeps_an_existing_oidc_session(oidc_app):
+    from app.extensions import db
+    from app.models import User
+    from app.sessions import start_session
+
     alice = create_user(oidc_app, "alice", month_name="OIDC Month")
     client = oidc_app.test_client()
+    with oidc_app.test_request_context():
+        start_session(db.session.get(User, alice["user_id"]), "oidc")
+        server_cookie = dict(flask_session)
     with client.session_transaction() as session:
-        session["_user_id"] = str(alice["user_id"])
-        session["_fresh"] = True
-        session["auth_method"] = "oidc"
+        session.update(server_cookie)
 
     oidc_app.config["OIDC_ONLY"] = True
     response = client.get("/months")
