@@ -132,14 +132,12 @@ For production use, override values such as `secret.create=false` and provide yo
 | DATABASE_FOLDER | no | app/db | Folder for the bundled SQLite database |
 | SQLALCHEMY_DATABASE_URI | no | sqlite:///\<DATABASE_FOLDER\>/finances.db | Advanced database URI override; the packaged app includes only the SQLite driver |
 | FINANCES_TESTING | no | 0 | Enables test configuration |
-| ALLOW_REGISTRATION | no | false | Allow additional users after the first account is created |
 | SESSION_COOKIE_SECURE | no | true | Only send session cookies over HTTPS |
 | OIDC_ISSUER_URL | no |  | OpenID Connect issuer base URL, such as `https://id.example.com`; required with the other core OIDC variables when OIDC is enabled |
 | OIDC_CLIENT_ID | no |  | Client ID issued by the OpenID Provider |
 | OIDC_CLIENT_SECRET | no |  | Client secret for the confidential OIDC client; keep this out of source control |
 | OIDC_REDIRECT_URI | no |  | Exact public callback URL, ending in `/auth/oidc/callback`; required when OIDC is enabled |
 | OIDC_DISPLAY_NAME | no | Pocket ID | Provider name shown on sign-in and account-linking controls |
-| OIDC_AUTO_PROVISION | no | false | Create a new local account for an otherwise unknown OIDC identity; existing accounts are never matched by email or username |
 | OIDC_ONLY | no | false | Disable local username/password sign-in and registration; requires a complete OIDC configuration |
 
 `.env` example
@@ -150,7 +148,6 @@ WEB_CONCURRENCY=2
 SECRET_KEY=replace-with-a-long-random-value
 DATABASE_FOLDER=/app/app/db
 SQLALCHEMY_DATABASE_URI=sqlite:////app/app/db/finances.db
-ALLOW_REGISTRATION=false
 SESSION_COOKIE_SECURE=true
 
 # Optional OpenID Connect / Pocket ID configuration; uncomment all four core settings together
@@ -159,14 +156,16 @@ SESSION_COOKIE_SECURE=true
 # OIDC_CLIENT_SECRET=replace-with-client-secret
 # OIDC_REDIRECT_URI=https://finances.example.com/auth/oidc/callback
 # OIDC_DISPLAY_NAME=Pocket ID
-# OIDC_AUTO_PROVISION=false
 # OIDC_ONLY=false
 ```
 
-On an empty installation, the registration page remains available until the
-first account is created. Further registration is disabled unless
-`ALLOW_REGISTRATION=true`. Local registration is always disabled when
-`OIDC_ONLY=true`.
+Registrations require a single-use invitation, which expires after 24 hours.
+Run `uv run flask --app app set-registration-admin USERNAME` with the app's
+database configuration to grant invitation administration to a local account.
+The command prompts for a password when it creates the first administrator.
+Sign in and use **Invitations** to issue or revoke invitations. An administrator
+can mark an invitation to claim unassigned legacy records when no other account
+holder has claimed them. Local registration is disabled in OIDC-only mode.
 
 ## Authentication and OpenID Connect
 
@@ -190,24 +189,20 @@ local account and verify that OIDC login reaches the correct financial data. The
 `OIDC_ONLY=true` and restart the application. This removes the local login and
 registration forms, rejects direct username/password login and registration
 requests, ends existing non-OIDC sessions on their next request, and prevents
-the connected identity from being disconnected. `OIDC_ONLY` takes precedence
-over `ALLOW_REGISTRATION` and startup fails if the OIDC client configuration is
-missing. Set `OIDC_ONLY=false` again to restore local login; existing password
+the connected identity from being disconnected. Startup requires a complete
+OIDC client configuration in this mode. Set `OIDC_ONLY=false` again to restore local login; existing password
 hashes and account data are not changed.
 
-Unknown OIDC identities are rejected by default. Set
-`OIDC_AUTO_PROVISION=true` only if users who have not linked or registered a
-local account should be allowed to create one automatically. Auto-provisioning
-does not merge identities into existing accounts. These automatically created
-accounts are OIDC-only and do not receive a usable local password.
+Sign-in accepts identities linked to existing local accounts. New account
+holders first need an invitation to register and then link their identity
+from Account.
 
 Finances Tracker sessions expire after eight hours. **Logout** ends the current
 application session and **Sign out everywhere** ends all application sessions
 for the signed-in account. Pocket ID sessions are managed by Pocket ID.
-In the default mixed-authentication mode, existing users who have a
-local password can still use it if the identity provider is unavailable;
-OIDC-only auto-provisioned users cannot. When `OIDC_ONLY=true`, there is no
-local fallback during an identity-provider outage.
+During a provider outage, users with a local password can sign in when mixed
+authentication is enabled. When `OIDC_ONLY=true`, there is no local fallback
+during an identity-provider outage.
 
 ### Pocket ID setup
 

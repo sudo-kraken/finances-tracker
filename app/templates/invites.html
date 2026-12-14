@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Registration Invitations - Finance Tracker{% endblock %}
+{% block content %}
+<div class="card form-card p-4">
+  <h1 class="h3">Registration invitations</h1>
+  <form method="post" action="{{ url_for('invites.issue') }}" class="mb-4">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="form-check mb-2">
+      <input class="form-check-input" id="legacy-owner" type="checkbox" name="legacy_owner" value="yes">
+      <label class="form-check-label" for="legacy-owner">Allow this account to claim unassigned legacy workspaces</label>
+    </div>
+    <button type="submit" class="btn btn-primary">Issue 24-hour invitation</button>
+  </form>
+  {% if token %}
+  <div class="mb-4">
+    <label class="form-label" for="invite-token">Copy this token and give it to the recipient. It is shown once.</label>
+    <input id="invite-token" class="form-control" value="{{ token }}" readonly autocomplete="off" spellcheck="false">
+  </div>
+  {% endif %}
+  <div class="table-responsive">
+    <table class="table align-middle">
+      <thead><tr><th scope="col">Invitation</th><th scope="col">Type</th><th scope="col">Expires (UTC)</th><th scope="col">Status</th><th scope="col">Action</th></tr></thead>
+      <tbody>
+        {% for invite in invites %}
+        <tr>
+          <th scope="row">{{ invite.id }}</th>
+          <td>{{ "Legacy owner" if invite.legacy_owner else "Standard" }}</td>
+          <td>{{ invite.expires_at.strftime("%Y-%m-%d %H:%M") }}</td>
+          <td>{% if invite.used_at %}Used{% elif invite.revoked_at %}Revoked{% elif invite.expires_at <= now %}Expired{% else %}Active{% endif %}</td>
+          <td>
+            {% if not invite.used_at and not invite.revoked_at and invite.expires_at > now %}
+            <form method="post" action="{{ url_for('invites.revoke', invite_id=invite.id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button class="btn btn-outline-danger btn-sm" type="submit" aria-label="Revoke invitation {{ invite.id }}">Revoke</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5">No invitations issued.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

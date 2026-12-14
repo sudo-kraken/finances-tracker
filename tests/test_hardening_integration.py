@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import re
 from contextlib import contextmanager
+from datetime import timedelta
 from decimal import Decimal
 from html.parser import HTMLParser
 from types import SimpleNamespace
@@ -175,185 +177,216 @@ def csrf_client(csrf_app):
     return csrf_app.test_client()
 
 
-def test_registration_login_and_post_only_logout(client, app, db, monkeypatch):
-    from app.models import User
+@pytest.fixture
+def registration_admin(csrf_app):
+    result = csrf_app.test_cli_runner().invoke(
+        args=["set-registration-admin", "admin"],
+        input=f"{PASSWORD}\n{PASSWORD}\n",
+    )
+    assert result.exit_code == 0, result.output
+    client = csrf_app.test_client()
+    assert login_with_csrf(client, "admin").headers["Location"].endswith("/months")
+    return client
 
-    monkeypatch.setitem(app.config, "ALLOW_REGISTRATION", True)
-    registration = client.post(
+
+def login_with_csrf(client, username, *, password=PASSWORD, follow_redirects=False):
+    return client.post(
+        "/login",
+        data={
+            "csrf_token": csrf_token_from(client.get("/login")),
+            "username": username,
+            "password": password,
+        },
+        follow_redirects=follow_redirects,
+    )
+
+
+def issue_invite(client, *, legacy_owner=False):
+    page = client.get("/admin/invites")
+    assert page.status_code == 200
+    response = client.post(
+        "/admin/invites",
+        data={"csrf_token": csrf_token_from(page), "legacy_owner": "yes" if legacy_owner else "no"},
+    )
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    match = re.search(rb'id="invite-token"[^>]* value="([^"]+)"', response.data)
+    assert match is not None
+    return match.group(1).decode("ascii")
+
+
+def register_with_csrf(client, username, invite_token="", *, follow_redirects=False):
+    return client.post(
         "/register",
         data={
-            "username": "alice",
+            "csrf_token": csrf_token_from(client.get("/register")),
+            "username": username,
             "password": PASSWORD,
             "confirm_password": PASSWORD,
+            "invite_token": invite_token,
         },
-        follow_redirects=False,
+        follow_redirects=follow_redirects,
     )
+
+
+def test_registration_login_and_post_only_logout(csrf_client, csrf_app, registration_admin):
+    from app.extensions import db
+    from app.models import Invite, User
+    from app.sessions import token_digest
+
+    token = issue_invite(registration_admin)
+    assert token.encode() not in registration_admin.get("/admin/invites").data
+    registration = register_with_csrf(csrf_client, "alice", token)
     assert registration.status_code == 302
     assert registration.headers["Location"].endswith("/login")
-
-    with app.app_context():
+    with csrf_app.app_context():
         assert User.query.filter_by(username="alice").count() == 1
+        invite = db.session.scalar(db.select(Invite))
+        assert invite.token_digest == token_digest(token)
+        assert invite.used_at is not None
 
-    duplicate = client.post(
-        "/register",
-        data={
-            "username": "alice",
-            "password": PASSWORD,
-            "confirm_password": PASSWORD,
-        },
-        follow_redirects=True,
+    second_token = issue_invite(registration_admin)
+    duplicate = register_with_csrf(csrf_client, "alice", second_token, follow_redirects=True)
+    assert b"Username already taken" in duplicate.data
+    assert register_with_csrf(csrf_client, "bob", second_token).headers["Location"].endswith("/login")
+
+    wrong_password = login_with_csrf(csrf_client, "alice", password="incorrect-password", follow_redirects=True)
+    assert b"Invalid username or password" in wrong_password.data
+    assert login_with_csrf(csrf_client, "alice").headers["Location"].endswith("/months")
+    assert csrf_client.get("/months").status_code == 200
+    assert csrf_client.get("/logout").status_code == 405
+
+
+def test_only_registration_admin_can_manage_invitations(csrf_client, csrf_app, registration_admin):
+    from app.extensions import db
+    from app.models import Invite
+
+    token = issue_invite(registration_admin)
+    register_with_csrf(csrf_client, "alice", token)
+    assert login_with_csrf(csrf_client, "alice").headers["Location"].endswith("/months")
+    page = csrf_client.get("/months")
+    form_data = {"csrf_token": csrf_token_from(page)}
+    with csrf_app.app_context():
+        invite_id = db.session.scalar(db.select(Invite.id))
+    assert csrf_client.get("/admin/invites").status_code == 403
+    assert csrf_client.post("/admin/invites", data=form_data).status_code == 403
+    assert csrf_client.post(f"/admin/invites/{invite_id}/revoke", data=form_data).status_code == 403
+    assert registration_admin.post("/admin/invites").status_code == 400
+    assert registration_admin.post(f"/admin/invites/{invite_id}/revoke").status_code == 400
+    with csrf_app.app_context():
+        assert db.session.scalars(db.select(Invite.id)).all() == [invite_id]
+        assert db.session.get(Invite, invite_id).revoked_at is None
+
+
+@pytest.mark.parametrize("status", ["missing", "expired", "revoked", "used"])
+def test_registration_rejects_unusable_invitations(csrf_client, csrf_app, registration_admin, status):
+    from app.extensions import db
+    from app.models import Invite, User, utc_now
+
+    token = "" if status == "missing" else issue_invite(registration_admin)
+    if status == "expired":
+        with csrf_app.app_context():
+            invite = db.session.scalar(db.select(Invite))
+            invite.expires_at = utc_now() - timedelta(seconds=1)
+            db.session.commit()
+    elif status == "revoked":
+        with csrf_app.app_context():
+            invite_id = db.session.scalar(db.select(Invite.id))
+        page = registration_admin.get("/admin/invites")
+        response = registration_admin.post(
+            f"/admin/invites/{invite_id}/revoke",
+            data={"csrf_token": csrf_token_from(page)},
+        )
+        assert response.status_code == 302
+        assert b"Revoked" in registration_admin.get("/admin/invites").data
+    elif status == "used":
+        assert register_with_csrf(csrf_client, "bob", token).headers["Location"].endswith("/login")
+
+    response = register_with_csrf(csrf_client, "alice", token, follow_redirects=True)
+
+    assert response.status_code == 200
+    message = (
+        b"This field is required" if status == "missing" else b"The invitation is invalid, expired or already used"
     )
-    assert duplicate.status_code == 200
-    assert b"already taken" in duplicate.data
-
-    bad_login = client.post(
-        "/login",
-        data={"username": "alice", "password": "incorrect-password"},
-        follow_redirects=True,
-    )
-    assert bad_login.status_code == 200
-    assert b"Invalid username or password" in bad_login.data
-
-    log_in(client, "alice")
-    assert client.get("/months").status_code == 200
-    assert client.get("/logout").status_code == 405
+    assert message in response.data
+    with csrf_app.app_context():
+        assert User.query.filter_by(username="alice").count() == 0
 
 
-def test_first_registration_claims_legacy_data(client, app, db):
+def add_legacy_month(app):
+    from app.extensions import db
     from app.models import Month, User
     from app.schema_migrations import LEGACY_OWNER_PASSWORD_HASH, LEGACY_OWNER_USERNAME
 
-    legacy_owner = User(username=LEGACY_OWNER_USERNAME, password_hash=LEGACY_OWNER_PASSWORD_HASH)
-    db.session.add(legacy_owner)
-    db.session.flush()
-    legacy_month = Month(name="Preserved legacy month", user_id=legacy_owner.id)
-    db.session.add(legacy_month)
-    db.session.commit()
-    legacy_month_id = legacy_month.id
-
-    response = client.post(
-        "/register",
-        data={
-            "username": "alice",
-            "password": PASSWORD,
-            "confirm_password": PASSWORD,
-        },
-    )
-
-    assert response.status_code == 302
     with app.app_context():
-        owner = User.query.filter_by(username="alice").one()
-        assert db.session.get(Month, legacy_month_id).user_id == owner.id
-        assert User.query.filter_by(username=LEGACY_OWNER_USERNAME).count() == 0
+        owner = User(username=LEGACY_OWNER_USERNAME, password_hash=LEGACY_OWNER_PASSWORD_HASH)
+        db.session.add(owner)
+        db.session.flush()
+        month = Month(name="Preserved legacy month", user_id=owner.id)
+        db.session.add(month)
+        db.session.commit()
+        return owner.id, month.id
 
 
-def test_registration_closes_after_first_real_user(client, db):
-    add_user(db, "alice")
+def test_only_explicit_legacy_invitation_claims_workspaces(csrf_client, csrf_app, registration_admin):
+    from app.extensions import db
+    from app.models import Month, RegistrationGate, User
 
-    response = client.get("/register", follow_redirects=True)
+    owner_id, month_id = add_legacy_month(csrf_app)
+    standard = issue_invite(registration_admin)
+    assert register_with_csrf(csrf_client, "alice", standard).headers["Location"].endswith("/login")
+    with csrf_app.app_context():
+        assert db.session.get(Month, month_id).user_id == owner_id
+        assert db.session.get(RegistrationGate, 1) is None
 
-    assert response.status_code == 200
-    assert b"Registration is disabled" in response.data
-
-    logout = client.post("/logout", follow_redirects=False)
-    assert logout.status_code == 302
-    assert logout.headers["Location"].startswith("/login")
-    assert client.get("/months").status_code == 302
-
-
-def test_stale_first_registration_form_cannot_create_a_second_user(client, app, db, monkeypatch):
-    import app.routes as routes
-    from app.models import RegistrationGate, User
-
-    db.session.add(RegistrationGate(id=1))
-    db.session.commit()
-    monkeypatch.setattr(routes, "_registration_open", lambda: True)
-
-    response = client.post(
-        "/register",
-        data={
-            "username": "racing-user",
-            "password": PASSWORD,
-            "confirm_password": PASSWORD,
-        },
-        follow_redirects=True,
-    )
-
-    assert response.status_code == 200
-    assert b"Registration is disabled" in response.data
-    with app.app_context():
-        assert User.query.filter_by(username="racing-user").count() == 0
+    claim = issue_invite(registration_admin, legacy_owner=True)
+    assert register_with_csrf(csrf_client, "bob", claim).headers["Location"].endswith("/login")
+    with csrf_app.app_context():
+        owner = User.query.filter_by(username="bob").one()
+        assert db.session.get(Month, month_id).user_id == owner.id
+        assert db.session.get(User, owner_id) is None
+        assert db.session.get(RegistrationGate, 1) is not None
 
 
-def test_real_user_with_reserved_legacy_name_is_never_claimed(client, app, db, monkeypatch):
+def test_legacy_gate_conflict_rolls_back_registration_and_invite(csrf_client, csrf_app, registration_admin):
+    from app.extensions import db
+    from app.models import Invite, Month, RegistrationGate, User
+
+    owner_id, month_id = add_legacy_month(csrf_app)
+    with csrf_app.app_context():
+        db.session.add(RegistrationGate(id=1))
+        db.session.commit()
+    claim = issue_invite(registration_admin, legacy_owner=True)
+
+    response = register_with_csrf(csrf_client, "alice", claim, follow_redirects=True)
+
+    assert b"The legacy workspaces have already been claimed" in response.data
+    with csrf_app.app_context():
+        assert User.query.filter_by(username="alice").count() == 0
+        assert db.session.get(Month, month_id).user_id == owner_id
+        assert db.session.scalar(db.select(Invite)).used_at is None
+
+
+def test_real_user_with_reserved_legacy_name_is_never_claimed(csrf_client, csrf_app, registration_admin):
+    from app.extensions import db
     from app.models import Month, User
     from app.schema_migrations import LEGACY_OWNER_USERNAME
 
-    existing_user = add_user(db, LEGACY_OWNER_USERNAME)
-    month = Month(name="Existing private data", user_id=existing_user.id)
-    db.session.add(month)
-    db.session.commit()
-    existing_user_id = existing_user.id
-    month_id = month.id
+    with csrf_app.app_context():
+        existing_user = add_user(db, LEGACY_OWNER_USERNAME)
+        month = Month(name="Existing private data", user_id=existing_user.id)
+        db.session.add(month)
+        db.session.commit()
+        existing_user_id, month_id = existing_user.id, month.id
 
-    closed = client.get("/register", follow_redirects=True)
-    assert b"Registration is disabled" in closed.data
+    token = issue_invite(registration_admin, legacy_owner=True)
+    assert register_with_csrf(csrf_client, "alice", token).headers["Location"].endswith("/login")
 
-    monkeypatch.setitem(app.config, "ALLOW_REGISTRATION", True)
-    response = client.post(
-        "/register",
-        data={
-            "username": "alice",
-            "password": PASSWORD,
-            "confirm_password": PASSWORD,
-        },
-        follow_redirects=False,
-    )
-    assert response.status_code == 302
-
-    with app.app_context():
+    with csrf_app.app_context():
         reserved_user = db.session.get(User, existing_user_id)
         assert reserved_user is not None
         assert reserved_user.check_password(PASSWORD)
         assert db.session.get(Month, month_id).user_id == existing_user_id
-
-
-def test_registration_and_login_work_with_csrf_enabled(csrf_client, csrf_app):
-    from app.extensions import db
-    from app.models import User
-
-    register_page = csrf_client.get("/register")
-    register_token = csrf_token_from(register_page)
-    registration = csrf_client.post(
-        "/register",
-        data={
-            "csrf_token": register_token,
-            "username": "alice",
-            "password": PASSWORD,
-            "confirm_password": PASSWORD,
-        },
-        follow_redirects=False,
-    )
-    assert registration.status_code == 302
-
-    with csrf_app.app_context():
-        assert User.query.filter_by(username="alice").count() == 1
-
-    login_page = csrf_client.get("/login")
-    login = csrf_client.post(
-        "/login",
-        data={
-            "csrf_token": csrf_token_from(login_page),
-            "username": "alice",
-            "password": PASSWORD,
-        },
-        follow_redirects=False,
-    )
-    assert login.status_code == 302
-    assert login.headers["Location"].endswith("/months")
-
-    with csrf_app.app_context():
-        db.session.remove()
 
 
 def test_months_are_created_for_and_listed_only_to_the_current_user(client, app, db):

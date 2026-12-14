@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import re
 import secrets
 from collections.abc import Mapping
 from time import time
@@ -13,8 +11,7 @@ from flask_login import current_user, login_required
 from sqlalchemy.exc import IntegrityError
 
 from .extensions import db
-from .models import Month, OidcIdentity, RegistrationGate, User, utc_now
-from .schema_migrations import LEGACY_OWNER_PASSWORD_HASH, LEGACY_OWNER_USERNAME, is_legacy_owner
+from .models import OidcIdentity, User, utc_now
 from .sessions import start_session
 
 bp = Blueprint("oidc", __name__, url_prefix="/auth/oidc")
@@ -28,7 +25,6 @@ _CORE_SETTINGS = (
     "OIDC_REDIRECT_URI",
 )
 _LINK_WINDOW_SECONDS = 15 * 60
-_USERNAME_MAX_LENGTH = 64
 
 
 def init_oidc(app) -> None:
@@ -60,8 +56,6 @@ def init_oidc(app) -> None:
     if len(issuer) > 255:
         raise RuntimeError("OIDC_ISSUER_URL must be no longer than 255 characters")
 
-    auto_provision = _config_flag(app.config.get("OIDC_AUTO_PROVISION", False))
-
     app.config.update(
         OIDC_ENABLED=True,
         OIDC_ISSUER_URL=issuer,
@@ -69,7 +63,6 @@ def init_oidc(app) -> None:
         OIDC_CLIENT_SECRET=str(values["OIDC_CLIENT_SECRET"]),
         OIDC_REDIRECT_URI=redirect_uri,
         OIDC_DISPLAY_NAME=_display_name(app),
-        OIDC_AUTO_PROVISION=auto_provision,
         OIDC_ONLY=oidc_only,
     )
 
@@ -262,7 +255,7 @@ def callback():
 
     if flow["action"] == "link":
         return _complete_link(flow, issuer, subject, email)
-    return _complete_login(issuer, subject, email, claims)
+    return _complete_login(issuer, subject, email)
 
 
 def _validated_identity(claims) -> tuple[str, str, str | None] | None:
@@ -329,7 +322,7 @@ def _complete_link(flow: dict, issuer: str, subject: str, email: str | None):
     return redirect(url_for("oidc.settings"))
 
 
-def _complete_login(issuer: str, subject: str, email: str | None, claims: Mapping):
+def _complete_login(issuer: str, subject: str, email: str | None):
     identity = db.session.scalar(
         db.select(OidcIdentity).where(OidcIdentity.issuer == issuer, OidcIdentity.subject == subject)
     )
@@ -340,123 +333,14 @@ def _complete_login(issuer: str, subject: str, email: str | None, claims: Mappin
         db.session.commit()
         return _log_in(identity.user)
 
-    if not current_app.config["OIDC_AUTO_PROVISION"]:
-        if current_app.config["OIDC_ONLY"]:
-            flash(
-                "No linked account was found. Ask the administrator to temporarily disable OIDC-only mode "
-                "to link the existing account, or enable OIDC auto-provisioning.",
-                "warning",
-            )
-        else:
-            flash(
-                "No linked account was found. Sign in with your password, then connect the identity provider from Account.",
-                "warning",
-            )
-        return redirect(url_for("main.login"))
-
-    return _provision_user(issuer, subject, email, claims)
-
-
-def _provision_user(issuer: str, subject: str, email: str | None, claims: Mapping):
-    preferred_username = claims.get("preferred_username")
-    if isinstance(preferred_username, str) and preferred_username.strip():
-        matching_user = db.session.scalar(
-            db.select(User).where(db.func.lower(User.username) == preferred_username.strip().lower())
+    if current_app.config["OIDC_ONLY"]:
+        message = "No linked account was found. Ask the administrator to help link your account."
+    else:
+        message = (
+            "No linked account was found. Sign in with your password and connect the identity provider from Account."
         )
-        if matching_user is not None and not is_legacy_owner(matching_user.username, matching_user.password_hash):
-            if current_app.config["OIDC_ONLY"]:
-                flash(
-                    "A local account with that username already exists. Ask the administrator to resolve the account link.",
-                    "warning",
-                )
-            else:
-                flash(
-                    "A local account with that username already exists. Sign in with its password and connect the identity provider.",
-                    "warning",
-                )
-            return redirect(url_for("main.login"))
-
-    try:
-        username = _provisioned_username(issuer, subject, claims)
-    except RuntimeError:
-        return _authentication_failed("The account could not be created. Please try again.")
-
-    if not _ensure_registration_gate():
-        return _authentication_failed("The account could not be created. Please try again.")
-
-    user = User(username=username)
-    user.set_password(secrets.token_urlsafe(64))
-    identity = OidcIdentity(
-        user=user,
-        issuer=issuer,
-        subject=subject,
-        email=email,
-        last_login_at=utc_now(),
-    )
-    db.session.add(user)
-
-    legacy_owner = db.session.scalar(
-        db.select(User).where(
-            User.username == LEGACY_OWNER_USERNAME,
-            User.password_hash == LEGACY_OWNER_PASSWORD_HASH,
-        )
-    )
-    if legacy_owner is not None and is_legacy_owner(legacy_owner.username, legacy_owner.password_hash):
-        db.session.flush()
-        db.session.execute(db.update(Month).where(Month.user_id == legacy_owner.id).values(user_id=user.id))
-        db.session.delete(legacy_owner)
-
-    db.session.add(identity)
-
-    try:
-        db.session.commit()
-    except IntegrityError:
-        db.session.rollback()
-        winner = db.session.scalar(
-            db.select(OidcIdentity).where(OidcIdentity.issuer == issuer, OidcIdentity.subject == subject)
-        )
-        if winner is not None:
-            return _log_in(winner.user)
-        return _authentication_failed("The account could not be created. Please try again.")
-
-    flash("Account created from the identity provider.", "success")
-    return _log_in(user)
-
-
-def _provisioned_username(issuer: str, subject: str, claims: Mapping) -> str:
-    raw_name = claims.get("preferred_username")
-    if not isinstance(raw_name, str) or not raw_name.strip():
-        raw_name = claims.get("name")
-    if not isinstance(raw_name, str) or not raw_name.strip():
-        raw_name = "oidc-user"
-
-    base = re.sub(r"[^A-Za-z0-9_.-]+", "-", raw_name.strip()).strip("._-")
-    if not base or not base[0].isalnum():
-        base = "oidc-user"
-    digest = hashlib.sha256(f"{issuer}\0{subject}".encode()).hexdigest()[:12]
-    base = base[: _USERNAME_MAX_LENGTH - len(digest) - 1]
-    candidate = f"{base}-{digest}"
-    if db.session.scalar(db.select(User.id).where(db.func.lower(User.username) == candidate.lower())) is None:
-        return candidate
-
-    for suffix in range(2, 100):
-        suffix_text = f"-{suffix}"
-        alternate = f"{candidate[: _USERNAME_MAX_LENGTH - len(suffix_text)]}{suffix_text}"
-        if db.session.scalar(db.select(User.id).where(db.func.lower(User.username) == alternate.lower())) is None:
-            return alternate
-    raise RuntimeError("Could not allocate an OIDC username")
-
-
-def _ensure_registration_gate() -> bool:
-    if db.session.get(RegistrationGate, 1) is not None:
-        return True
-    try:
-        with db.session.begin_nested():
-            db.session.add(RegistrationGate(id=1))
-    except IntegrityError:
-        # Another request claimed the gate; OIDC provisioning remains allowed.
-        return db.session.get(RegistrationGate, 1) is not None
-    return True
+    flash(message, "warning")
+    return redirect(url_for("main.login"))
 
 
 def _recent_local_authentication() -> bool:

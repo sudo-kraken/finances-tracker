@@ -51,6 +51,8 @@ def create_app(config_overrides: dict | None = None) -> Flask:
 
         upgrade_schema(db.engine, db.metadata)
 
+    from .invites import bp as invites_bp
+    from .invites import can_manage_invites, register_invite_commands
     from .oidc import bp as oidc_bp
     from .oidc import init_oidc
     from .routes import bp as main_bp
@@ -58,6 +60,9 @@ def create_app(config_overrides: dict | None = None) -> Flask:
     init_oidc(app)
     app.register_blueprint(main_bp)
     app.register_blueprint(oidc_bp)
+    app.register_blueprint(invites_bp)
+    app.jinja_env.globals["can_manage_invites"] = can_manage_invites
+    register_invite_commands(app)
 
     @app.before_request
     def enforce_oidc_only_sessions():

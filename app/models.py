@@ -57,6 +57,19 @@ class OidcIdentity(db.Model):
     user = db.relationship("User", back_populates="oidc_identities")
 
 
+class RegistrationAdmin(db.Model):
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), primary_key=True)
+
+
+class Invite(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    token_digest = db.Column(db.String(64), unique=True, nullable=False)
+    expires_at = db.Column(db.DateTime, nullable=False)
+    legacy_owner = db.Column(db.Boolean, nullable=False, default=False)
+    revoked_at = db.Column(db.DateTime)
+    used_at = db.Column(db.DateTime)
+
+
 class RegistrationGate(db.Model):
     """Single-row database guard for first-user registration."""
 

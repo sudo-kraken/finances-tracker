@@ -24,13 +24,11 @@ class Config:
         os.makedirs(DB_FOLDER, exist_ok=True)
     SQLALCHEMY_TRACK_MODIFICATIONS = False
 
-    ALLOW_REGISTRATION = _env_flag("ALLOW_REGISTRATION")
     OIDC_ISSUER_URL = os.environ.get("OIDC_ISSUER_URL", "")
     OIDC_CLIENT_ID = os.environ.get("OIDC_CLIENT_ID", "")
     OIDC_CLIENT_SECRET = os.environ.get("OIDC_CLIENT_SECRET", "")
     OIDC_REDIRECT_URI = os.environ.get("OIDC_REDIRECT_URI", "")
     OIDC_DISPLAY_NAME = os.environ.get("OIDC_DISPLAY_NAME", "Pocket ID")
-    OIDC_AUTO_PROVISION = _env_flag("OIDC_AUTO_PROVISION")
     OIDC_ONLY = _env_flag("OIDC_ONLY")
     SESSION_COOKIE_HTTPONLY = True
     SESSION_COOKIE_SAMESITE = "Lax"

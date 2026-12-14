@@ -58,22 +58,8 @@ def oidc_app(app_module):
 
 
 @pytest.fixture
-def auto_provision_app(app_module):
-    application = app_module.create_app(oidc_config(OIDC_AUTO_PROVISION=True))
-    yield application
-    close_app(application)
-
-
-@pytest.fixture
 def oidc_only_app(app_module):
     application = app_module.create_app(oidc_config(OIDC_ONLY=True))
-    yield application
-    close_app(application)
-
-
-@pytest.fixture
-def oidc_only_auto_provision_app(app_module):
-    application = app_module.create_app(oidc_config(OIDC_ONLY=True, OIDC_AUTO_PROVISION=True))
     yield application
     close_app(application)
 
@@ -673,146 +659,6 @@ def test_linked_oidc_login_clears_the_old_session(oidc_app):
         assert identity.last_login_at is not None
 
 
-def test_auto_provision_creates_a_distinct_user_and_identity(auto_provision_app):
-    provider = install_fake_provider(auto_provision_app)
-    provider.userinfo = provider.claims(
-        "new-subject",
-        preferred_username="new.user",
-        email="new@example.com",
-    )
-    client = auto_provision_app.test_client()
-
-    start_oidc_login(client)
-    response = complete_callback(client)
-    assert response.status_code == 302
-    assert response.headers["Location"].endswith("/months")
-
-    from app.extensions import db
-    from app.models import OidcIdentity, RegistrationGate, User
-
-    with auto_provision_app.app_context():
-        user = db.session.scalar(db.select(User))
-        identity = db.session.scalar(db.select(OidcIdentity))
-        assert user.username.startswith("new.user-")
-        assert user.username != "new.user"
-        assert len(user.username) <= 64
-        assert not user.check_password(PASSWORD)
-        assert identity.user_id == user.id
-        assert (identity.issuer, identity.subject, identity.email) == (
-            ISSUER,
-            "new-subject",
-            "new@example.com",
-        )
-        assert db.session.get(RegistrationGate, 1) is not None
-
-    with client.session_transaction() as session:
-        assert session["auth_method"] == "oidc"
-
-
-def test_first_oidc_user_claims_preserved_legacy_data(auto_provision_app):
-    from app.extensions import db
-    from app.models import Month, User
-    from app.schema_migrations import LEGACY_OWNER_PASSWORD_HASH, LEGACY_OWNER_USERNAME
-
-    with auto_provision_app.app_context():
-        legacy_owner = User(username=LEGACY_OWNER_USERNAME, password_hash=LEGACY_OWNER_PASSWORD_HASH)
-        db.session.add(legacy_owner)
-        db.session.flush()
-        month = Month(name="Preserved legacy month", user_id=legacy_owner.id)
-        db.session.add(month)
-        db.session.commit()
-        month_id = month.id
-
-    provider = install_fake_provider(auto_provision_app)
-    provider.userinfo = provider.claims("first-oidc-subject", preferred_username="new-owner")
-    client = auto_provision_app.test_client()
-    start_oidc_login(client)
-    assert complete_callback(client).status_code == 302
-
-    with auto_provision_app.app_context():
-        new_owner = db.session.scalar(db.select(User).where(User.username.like("new-owner-%")))
-        assert new_owner is not None
-        assert db.session.get(Month, month_id).user_id == new_owner.id
-        assert db.session.scalar(db.select(User).where(User.username == LEGACY_OWNER_USERNAME)) is None
-
-
-def test_auto_provision_refuses_a_case_insensitive_local_username_collision(auto_provision_app):
-    alice = create_user(auto_provision_app, "Alice", month_name="Existing Data")
-    provider = install_fake_provider(auto_provision_app)
-    provider.userinfo = provider.claims("attacker-subject", preferred_username="alice")
-    client = auto_provision_app.test_client()
-
-    start_oidc_login(client)
-    response = complete_callback(client, follow_redirects=True)
-
-    assert response.status_code == 200
-    assert b"local account with that username already exists" in response.data
-    assert client.get("/months").status_code == 302
-
-    from app.extensions import db
-    from app.models import OidcIdentity, User
-
-    with auto_provision_app.app_context():
-        users = db.session.scalars(db.select(User)).all()
-        assert [(user.id, user.username, user.password_hash) for user in users] == [
-            (alice["user_id"], "Alice", alice["password_hash"])
-        ]
-        assert db.session.scalar(db.select(db.func.count()).select_from(OidcIdentity)) == 0
-
-
-def test_oidc_only_unlinked_identity_guidance_does_not_offer_password_login(oidc_only_app):
-    provider = install_fake_provider(oidc_only_app)
-    provider.userinfo = provider.claims("unlinked-subject")
-    client = oidc_only_app.test_client()
-
-    start_oidc_login(client)
-    response = complete_callback(client, follow_redirects=True)
-
-    assert response.status_code == 200
-    assert (
-        b"Ask the administrator to temporarily disable OIDC-only mode to link the existing account, "
-        b"or enable OIDC auto-provisioning" in response.data
-    )
-    assert b"Sign in with your password" not in response.data
-
-
-def test_oidc_only_auto_provisioning_remains_available(oidc_only_auto_provision_app):
-    provider = install_fake_provider(oidc_only_auto_provision_app)
-    provider.userinfo = provider.claims("new-oidc-subject", preferred_username="new.user")
-    client = oidc_only_auto_provision_app.test_client()
-
-    start_oidc_login(client)
-    response = complete_callback(client)
-
-    assert response.status_code == 302
-    assert response.headers["Location"].endswith("/months")
-    with client.session_transaction() as session:
-        assert session["auth_method"] == "oidc"
-
-
-def test_oidc_only_username_collision_guidance_does_not_offer_password_login(oidc_only_auto_provision_app):
-    alice = create_user(oidc_only_auto_provision_app, "Alice")
-    provider = install_fake_provider(oidc_only_auto_provision_app)
-    provider.userinfo = provider.claims("attacker-subject", preferred_username="alice")
-    client = oidc_only_auto_provision_app.test_client()
-
-    start_oidc_login(client)
-    response = complete_callback(client, follow_redirects=True)
-
-    assert response.status_code == 200
-    assert b"Ask the administrator to resolve the account link" in response.data
-    assert b"Sign in with its password" not in response.data
-
-    from app.extensions import db
-    from app.models import User
-
-    with oidc_only_auto_provision_app.app_context():
-        users = db.session.scalars(db.select(User)).all()
-        assert [(user.id, user.username, user.password_hash) for user in users] == [
-            (alice["user_id"], "Alice", alice["password_hash"])
-        ]
-
-
 @pytest.mark.parametrize(
     "userinfo",
     [
@@ -902,3 +748,38 @@ def test_disabled_oidc_routes_return_not_found_and_logout_clears_session(local_a
     with client.session_transaction() as session:
         assert dict(session) == {}
     assert client.get("/months").status_code == 302
+
+
+@pytest.mark.parametrize("oidc_only", [False, True])
+def test_unlinked_oidc_cannot_provision_accounts_even_with_legacy_setting(oidc_app, oidc_only):
+    from app.extensions import db
+    from app.models import Month, OidcIdentity, RegistrationGate, User
+    from app.schema_migrations import LEGACY_OWNER_PASSWORD_HASH, LEGACY_OWNER_USERNAME
+
+    with oidc_app.app_context():
+        owner = User(username=LEGACY_OWNER_USERNAME, password_hash=LEGACY_OWNER_PASSWORD_HASH)
+        db.session.add(owner)
+        db.session.flush()
+        month = Month(name="Preserved legacy month", user_id=owner.id)
+        db.session.add(month)
+        db.session.commit()
+        owner_id, month_id = owner.id, month.id
+
+    oidc_app.config.update(OIDC_ONLY=oidc_only, OIDC_AUTO_PROVISION=True)
+    provider = install_fake_provider(oidc_app)
+    provider.userinfo = provider.claims("unlinked-subject", preferred_username="new-owner")
+    client = oidc_app.test_client()
+    start_oidc_login(client)
+    response = complete_callback(client, follow_redirects=True)
+
+    assert response.status_code == 200
+    assert b"No linked account was found" in response.data
+    assert client.get("/months").headers["Location"].startswith("/login")
+    if oidc_only:
+        assert b"Ask the administrator to help link your account" in response.data
+        assert b"Sign in with your password" not in response.data
+    with oidc_app.app_context():
+        assert db.session.scalars(db.select(User.id)).all() == [owner_id]
+        assert db.session.get(Month, month_id).user_id == owner_id
+        assert db.session.scalar(db.select(OidcIdentity)) is None
+        assert db.session.get(RegistrationGate, 1) is None

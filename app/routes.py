@@ -7,12 +7,12 @@ from sqlalchemy.exc import IntegrityError
 
 from .extensions import db
 from .forms import AccountForm, BillForm, IncomeForm, LoginForm, MonthForm, RegistrationForm
+from .invites import consume_invite
 from .models import Account, Bill, Income, Month, RegistrationGate, User
 from .password_checks import verify_password
 from .schema_migrations import (
     LEGACY_OWNER_PASSWORD_HASH,
     LEGACY_OWNER_USERNAME,
-    is_legacy_owner,
 )
 from .sessions import revoke_sessions, start_session
 
@@ -28,17 +28,6 @@ MAX_LAYOUT_WIDTH = 10000
 MAX_CANVAS_Y = 10000
 MONTH_NAME_MAX_LENGTH = 50
 INCOME_NAME_MAX_LENGTH = 100
-
-
-def _registration_open():
-    if current_app.config.get("OIDC_ONLY", False):
-        return False
-    if current_app.config["ALLOW_REGISTRATION"]:
-        return True
-    if db.session.get(RegistrationGate, 1) is not None:
-        return False
-    users = db.session.execute(db.select(User.username, User.password_hash)).all()
-    return not any(not is_legacy_owner(username, password_hash) for username, password_hash in users)
 
 
 def _transfer_income_name(source_name):
@@ -127,35 +116,45 @@ def register():
             "warning",
         )
         return redirect(url_for("main.login"))
-    if not _registration_open():
-        flash("Registration is disabled. Ask the administrator to create an account.")
-        return redirect(url_for("main.login"))
-
     form = RegistrationForm()
     if form.validate_on_submit():
-        existing_user = User.query.filter(db.func.lower(User.username) == form.username.data.lower()).first()
-        if existing_user:
-            flash("Username already taken.")
+        invite = consume_invite(form.invite_token.data)
+        if invite is None:
+            db.session.rollback()
+            flash("The invitation is invalid, expired or already used.", "error")
             return redirect(url_for("main.register"))
 
-        user = User(username=form.username.data)
+        username = form.username.data.lower()
+        if db.session.scalar(db.select(User.id).where(db.func.lower(User.username) == username)) is not None:
+            db.session.rollback()
+            flash("Username already taken.", "error")
+            return redirect(url_for("main.register"))
+
+        user = User(username=username)
         user.set_password(form.password.data)
-        if not current_app.config["ALLOW_REGISTRATION"] and not _claim_first_registration():
-            flash("Registration is disabled. Ask the administrator to create an account.")
-            return redirect(url_for("main.login"))
-
         db.session.add(user)
-        db.session.flush()
 
-        legacy_owner = User.query.filter_by(
-            username=LEGACY_OWNER_USERNAME,
-            password_hash=LEGACY_OWNER_PASSWORD_HASH,
-        ).first()
-        if legacy_owner and is_legacy_owner(legacy_owner.username, legacy_owner.password_hash):
-            Month.query.filter_by(user_id=legacy_owner.id).update({"user_id": user.id})
-            db.session.delete(legacy_owner)
+        try:
+            db.session.flush()
+            if invite.legacy_owner:
+                legacy_owner = db.session.scalar(
+                    db.select(User).where(
+                        User.username == LEGACY_OWNER_USERNAME, User.password_hash == LEGACY_OWNER_PASSWORD_HASH
+                    )
+                )
+                if legacy_owner is not None:
+                    if not _claim_first_registration():
+                        flash("The legacy workspaces have already been claimed.", "error")
+                        return redirect(url_for("main.register"))
+                    db.session.execute(db.update(Month).where(Month.user_id == legacy_owner.id).values(user_id=user.id))
+                    db.session.delete(legacy_owner)
 
-        db.session.commit()
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            flash("Registration could not be completed. Try a different username.", "error")
+            return redirect(url_for("main.register"))
+
         flash("User registered successfully.")
         return redirect(url_for("main.login"))
     return render_template("register.html", form=form)
@@ -182,7 +181,7 @@ def login():
     return render_template(
         "login.html",
         form=form,
-        registration_open=_registration_open(),
+        registration_open=not current_app.config["OIDC_ONLY"],
         oidc_enabled=current_app.config["OIDC_ENABLED"],
         local_login_enabled=not current_app.config["OIDC_ONLY"],
         oidc_display_name=current_app.config["OIDC_DISPLAY_NAME"],

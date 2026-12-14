@@ -21,6 +21,9 @@
       <div class="collapse navbar-collapse justify-content-end" id="navbarContent">
         <ul class="navbar-nav">
           {% if current_user.is_authenticated %}
+          {% if can_manage_invites() %}
+          <li class="nav-item"><a class="nav-link btn btn-outline-light me-2" href="{{ url_for('invites.list_invites') }}">Invitations</a></li>
+          {% endif %}
           {% if config.OIDC_ENABLED %}
           <li class="nav-item">
             <a class="nav-link btn btn-outline-light me-2" href="{{ url_for('oidc.settings') }}">
