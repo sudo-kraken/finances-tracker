@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from secrets import token_urlsafe
 
 from flask_login import UserMixin
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -61,6 +62,24 @@ class RegistrationGate(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     claimed_at = db.Column(db.DateTime, nullable=False, default=utc_now)
+
+
+class PasswordThrottleGate(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+
+
+class PasswordAttempt(db.Model):
+    __table_args__ = (
+        db.Index("ix_password_attempt_name", "purpose", "username"),
+        db.Index("ix_password_attempt_source", "purpose", "source"),
+    )
+
+    id = db.Column(db.String(43), primary_key=True, default=lambda: token_urlsafe(32))
+    purpose = db.Column(db.String(20), nullable=False)
+    username = db.Column(db.String(64))
+    source = db.Column(db.String(64), nullable=False)
+    expires_at = db.Column(db.DateTime, nullable=False, index=True)
+    failed = db.Column(db.Boolean, nullable=False, default=False)
 
 
 class ServerSession(db.Model):

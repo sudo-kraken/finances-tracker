@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from .extensions import db
 from .forms import AccountForm, BillForm, IncomeForm, LoginForm, MonthForm, RegistrationForm
 from .models import Account, Bill, Income, Month, RegistrationGate, User
+from .password_checks import verify_password
 from .schema_migrations import (
     LEGACY_OWNER_PASSWORD_HASH,
     LEGACY_OWNER_USERNAME,
@@ -172,8 +173,8 @@ def login():
         )
         return redirect(url_for("main.login"))
     if form.validate_on_submit():
-        user = User.query.filter(db.func.lower(User.username) == form.username.data.lower()).first()
-        if user is None or not user.check_password(form.password.data):
+        user = verify_password(form.username.data, form.password.data, purpose="login")
+        if user is None:
             flash("Invalid username or password.")
             return redirect(url_for("main.login"))
         start_session(user, "password")
