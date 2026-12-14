@@ -133,7 +133,7 @@ For production use, override values such as `secret.create=false` and provide yo
 | SQLALCHEMY_DATABASE_URI | no | sqlite:///\<DATABASE_FOLDER\>/finances.db | Advanced database URI override; the packaged app includes only the SQLite driver |
 | FINANCES_TESTING | no | 0 | Enables test configuration |
 | ALLOW_REGISTRATION | no | false | Allow additional users after the first account is created |
-| SESSION_COOKIE_SECURE | no | false | Only send session cookies over HTTPS |
+| SESSION_COOKIE_SECURE | no | true | Only send session cookies over HTTPS |
 | OIDC_ISSUER_URL | no |  | OpenID Connect issuer base URL, such as `https://id.example.com`; required with the other core OIDC variables when OIDC is enabled |
 | OIDC_CLIENT_ID | no |  | Client ID issued by the OpenID Provider |
 | OIDC_CLIENT_SECRET | no |  | Client secret for the confidential OIDC client; keep this out of source control |
@@ -201,10 +201,10 @@ local account should be allowed to create one automatically. Auto-provisioning
 does not merge identities into existing accounts. These automatically created
 accounts are OIDC-only and do not receive a usable local password.
 
-Signing out clears the Finances Tracker session but does not end the user's
-Pocket ID single sign-on session. Disabling a user in Pocket ID prevents future
-OIDC sign-ins but does not revoke an already active Finances Tracker browser
-session. In the default mixed-authentication mode, existing users who have a
+Finances Tracker sessions expire after eight hours. **Logout** ends the current
+application session and **Sign out everywhere** ends all application sessions
+for the signed-in account. Pocket ID sessions are managed by Pocket ID.
+In the default mixed-authentication mode, existing users who have a
 local password can still use it if the identity provider is unavailable;
 OIDC-only auto-provisioned users cannot. When `OIDC_ONLY=true`, there is no
 local fallback during an identity-provider outage.
