@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Delete Month Permanently - Finance Tracker{% endblock %}
+{% block content %}
+<section class="form-card centered-panel">
+  <h1 class="h2">Delete {{ month.name }} Permanently</h1>
+  <p>This removes the month, its accounts, bills, income, and bill history. You cannot undo this.</p>
+  <form method="post" action="{{ url_for('main.purge_month', month_id=month.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="trash_token" value="{{ month.trash_token }}">
+    <div class="form-check mb-3">
+      <input class="form-check-input" type="checkbox" id="confirm-purge" name="confirm" value="delete" required>
+      <label class="form-check-label" for="confirm-purge">I have checked that I no longer need these records.</label>
+    </div>
+    <button type="submit" class="btn btn-danger">Delete Permanently</button>
+    <a class="btn btn-secondary" href="{{ url_for('main.trash') }}">Cancel</a>
+  </form>
+</section>
+{% endblock %}

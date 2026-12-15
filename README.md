@@ -227,6 +227,13 @@ URL is HTTPS. Keep `SECRET_KEY` and `OIDC_CLIENT_SECRET` stable and load them
 from an environment file, container secret or equivalent secret store rather
 than committing them.
 
+## Recovering a monthly workspace
+
+Use **Move to Trash** to hide a month and keep its data. Open **Trash** to
+restore it with its original balances and transfers, or review and confirm
+permanent deletion. Permanent deletion removes the workspace and its records
+together.
+
 ## Database upgrades
 
 Schema upgrades run automatically during application startup. Existing

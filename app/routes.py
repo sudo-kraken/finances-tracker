@@ -1,4 +1,5 @@
 from decimal import Decimal
+from uuid import uuid4
 
 from dateutil.relativedelta import relativedelta
 from flask import Blueprint, abort, current_app, flash, jsonify, redirect, render_template, request, url_for
@@ -49,46 +50,58 @@ def _claim_first_registration():
     return True
 
 
-def _owned_month_or_404(month_id):
-    month = db.session.scalar(db.select(Month).where(Month.id == month_id, Month.user_id == current_user.id))
+def _lock_month(*conditions):
+    # A guarded write locks the row on server databases and acquires SQLite's writer lock.
+    updated = db.session.execute(db.update(Month).where(*conditions).values(id=Month.id))
+    if updated.rowcount != 1:
+        abort(404)
+
+
+def _owned_month_or_404(month_id, *, include_trashed=False):
+    conditions = [Month.id == month_id, Month.user_id == current_user.id]
+    if not include_trashed:
+        conditions.append(Month.trash_token.is_(None))
+    if request.method == "POST":
+        _lock_month(*conditions)
+    statement = db.select(Month).where(*conditions)
+    if request.method == "POST":
+        statement = statement.with_for_update()
+    month = db.session.scalar(statement)
     if month is None:
         abort(404)
     return month
 
 
-def _owned_account_or_404(account_id):
-    account = db.session.scalar(
-        db.select(Account)
-        .join(Month, Account.month_id == Month.id)
-        .where(Account.id == account_id, Month.user_id == current_user.id)
-    )
-    if account is None:
+def _owned_active_child_or_404(statement):
+    statement = statement.where(Month.user_id == current_user.id, Month.trash_token.is_(None))
+    if request.method == "POST":
+        month_id = db.session.scalar(statement.with_only_columns(Month.id, maintain_column_froms=True))
+        if month_id is None:
+            abort(404)
+        _lock_month(Month.id == month_id, Month.user_id == current_user.id, Month.trash_token.is_(None))
+        statement = statement.with_for_update()
+    record = db.session.scalar(statement)
+    if record is None:
         abort(404)
-    return account
+    return record
+
+
+def _owned_account_or_404(account_id):
+    return _owned_active_child_or_404(
+        db.select(Account).join(Month, Account.month_id == Month.id).where(Account.id == account_id)
+    )
 
 
 def _owned_bill_or_404(bill_id):
-    bill = db.session.scalar(
-        db.select(Bill)
-        .join(Account, Bill.account_id == Account.id)
-        .join(Month, Account.month_id == Month.id)
-        .where(Bill.id == bill_id, Month.user_id == current_user.id)
+    return _owned_active_child_or_404(
+        db.select(Bill).join(Account, Bill.account_id == Account.id).join(Month).where(Bill.id == bill_id)
     )
-    if bill is None:
-        abort(404)
-    return bill
 
 
 def _owned_income_or_404(income_id):
-    income = db.session.scalar(
-        db.select(Income)
-        .join(Account, Income.account_id == Account.id)
-        .join(Month, Account.month_id == Month.id)
-        .where(Income.id == income_id, Month.user_id == current_user.id)
+    return _owned_active_child_or_404(
+        db.select(Income).join(Account, Income.account_id == Account.id).join(Month).where(Income.id == income_id)
     )
-    if income is None:
-        abort(404)
-    return income
 
 
 def _flash_form_errors(form):
@@ -208,7 +221,9 @@ def months():
     if request.method == "POST":
         _flash_form_errors(form)
 
-    months_list = Month.query.filter_by(user_id=current_user.id).order_by(Month.created_at.desc()).all()
+    months_list = (
+        Month.query.filter_by(user_id=current_user.id, trash_token=None).order_by(Month.created_at.desc()).all()
+    )
     return render_template("months.html", form=form, months=months_list, month_edit_form=MonthForm())
 
 
@@ -393,10 +408,76 @@ def update_account_position(account_id):
 @login_required
 def delete_month(month_id):
     month = _owned_month_or_404(month_id)
-    db.session.delete(month)
+    month.trash_token = uuid4().hex
     db.session.commit()
-    flash("Month deleted.")
+    flash("Month moved to Trash.")
     return redirect(url_for("main.months"))
+
+
+@bp.get("/months/trash")
+@login_required
+def trash():
+    months_list = db.session.scalars(
+        db.select(Month)
+        .where(Month.user_id == current_user.id, Month.trash_token.is_not(None))
+        .order_by(Month.name, Month.id)
+    ).all()
+    return render_template("trash.html", months=months_list)
+
+
+def _trashed_month_or_404(month_id):
+    conditions = (
+        Month.id == month_id,
+        Month.user_id == current_user.id,
+        Month.trash_token.is_not(None),
+    )
+    if request.method == "POST":
+        # A prior confirmation cannot affect a later move of the same month to Trash.
+        _lock_month(*conditions, Month.trash_token == request.form.get("trash_token"))
+    statement = db.select(Month).where(*conditions)
+    if request.method == "POST":
+        statement = statement.with_for_update()
+    month = db.session.scalar(statement)
+    if month is None:
+        abort(404)
+    return month
+
+
+@bp.post("/months/trash/<int:month_id>/restore")
+@login_required
+def restore_month(month_id):
+    month = _trashed_month_or_404(month_id)
+    month.trash_token = None
+    db.session.commit()
+    flash("Month restored.")
+    return redirect(url_for("main.month_details", month_id=month.id))
+
+
+@bp.route("/months/trash/<int:month_id>/purge", methods=["GET", "POST"])
+@login_required
+def purge_month(month_id):
+    month = _trashed_month_or_404(month_id)
+    if request.method == "GET":
+        return render_template("purge_month.html", month=month)
+    if request.form.get("confirm") != "delete":
+        flash("Confirm permanent deletion to continue.", "error")
+        return render_template("purge_month.html", month=month), 400
+
+    try:
+        # Clear links among records being disposed together before cascading their deletes.
+        owned_accounts = db.select(Account.id).where(Account.month_id == month.id)
+        db.session.execute(
+            db.update(Bill)
+            .where(Bill.account_id.in_(owned_accounts))
+            .values(linked_income_id=None, transfer_account_id=None)
+        )
+        db.session.delete(month)
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        abort(409, description="This month still has linked records. It remains in Trash.")
+    flash("Month permanently deleted.")
+    return redirect(url_for("main.trash"))
 
 
 @bp.route("/months/<int:month_id>/duplicate", methods=["POST"])

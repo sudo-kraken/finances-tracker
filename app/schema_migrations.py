@@ -12,6 +12,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 
 from sqlalchemy import (
+    VARCHAR,
     Column,
     DateTime,
     ForeignKey,
@@ -488,6 +489,22 @@ def _normalize_account_geometry(connection: Connection) -> None:
     )
 
 
+def _add_workspace_trash(connection: Connection) -> None:
+    _add_reference_column(connection, "month", "trash_token")
+
+
+def _add_reference_column(connection: Connection, table_name: str, column_name: str) -> bool:
+    inspector = inspect(connection)
+    if not inspector.has_table(table_name):
+        return False
+    if column_name not in {column["name"] for column in inspector.get_columns(table_name)}:
+        table = _quote(connection, table_name)
+        column = _quote(connection, column_name)
+        column_type = VARCHAR(32).compile(dialect=connection.dialect)
+        connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {column} {column_type}")
+    return True
+
+
 def _quote(connection: Connection, identifier: str) -> str:
     return connection.dialect.identifier_preparer.quote_identifier(identifier)
 
@@ -500,4 +517,5 @@ _MIGRATIONS: tuple[Migration, ...] = (
     (5, _enforce_month_owner_constraints),
     (6, _seed_registration_gate),
     (7, _add_oidc_identity_table),
+    (8, _add_workspace_trash),
 )

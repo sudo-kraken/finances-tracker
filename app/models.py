@@ -118,6 +118,7 @@ class Month(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
     name = db.Column(db.String(50), nullable=False)
     archived = db.Column(db.Boolean, default=False)
+    trash_token = db.Column(db.String(32), nullable=True)
     created_at = db.Column(db.DateTime, default=utc_now)
 
     user = db.relationship("User", back_populates="months")
