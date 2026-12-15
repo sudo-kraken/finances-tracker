@@ -1,10 +1,10 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 from flask import redirect
-from flask import session as flask_session
 
 ISSUER = "https://id.example.com"
 REDIRECT_URI = "https://finances.example.com/auth/oidc/callback"
@@ -23,7 +23,6 @@ def oidc_config(**overrides):
         "OIDC_CLIENT_SECRET": "client-secret",
         "OIDC_REDIRECT_URI": REDIRECT_URI,
         "OIDC_DISPLAY_NAME": "Test ID",
-        "OIDC_AUTO_PROVISION": False,
         "OIDC_ONLY": False,
     }
     config.update(overrides)
@@ -161,9 +160,20 @@ def start_oidc_login(client):
     return response
 
 
-def complete_callback(client, *, follow_redirects=False):
+def start_link(client):
+    response = client.post("/auth/oidc/link", data={"password": PASSWORD})
+    assert response.status_code == 302
+    assert parse_qs(urlsplit(response.headers["Location"]).query)["state"]
+    return response
+
+
+def complete_callback(client, link_redirect=None, *, follow_redirects=False):
+    state = "test-state"
+    if link_redirect is not None:
+        state = parse_qs(urlsplit(link_redirect.headers["Location"]).query)["state"][0]
     return client.get(
-        "/auth/oidc/callback?code=test-code&state=test-state",
+        "/auth/oidc/callback",
+        query_string={"code": "test-code", "state": state},
         follow_redirects=follow_redirects,
     )
 
@@ -257,12 +267,11 @@ def test_login_page_and_start_use_the_configured_callback_and_fresh_nonce(oidc_a
     assert query["redirect_uri"] == [REDIRECT_URI]
     assert query["nonce"] == [nonces[1]]
     with client.session_transaction() as session:
-        assert session["oidc_flow"] == {"action": "login", "user_id": None}
+        assert session["oidc_flow"] == {"action": "login"}
 
 
 def test_oidc_only_hides_and_rejects_local_login_and_registration(oidc_only_app):
     alice = create_user(oidc_only_app, "alice", month_name="Private Month")
-    oidc_only_app.config["ALLOW_REGISTRATION"] = True
     client = oidc_only_app.test_client()
 
     login_page = client.get("/login")
@@ -378,16 +387,17 @@ def test_enabling_oidc_only_ends_an_existing_password_session(oidc_app):
 
 def test_enabling_oidc_only_keeps_an_existing_oidc_session(oidc_app):
     from app.extensions import db
-    from app.models import User
-    from app.sessions import start_session
+    from app.models import OidcIdentity
 
     alice = create_user(oidc_app, "alice", month_name="OIDC Month")
+    with oidc_app.app_context():
+        db.session.add(OidcIdentity(user_id=alice["user_id"], issuer=ISSUER, subject="subject-1"))
+        db.session.commit()
+
+    install_fake_provider(oidc_app)
     client = oidc_app.test_client()
-    with oidc_app.test_request_context():
-        start_session(db.session.get(User, alice["user_id"]), "oidc")
-        server_cookie = dict(flask_session)
-    with client.session_transaction() as session:
-        session.update(server_cookie)
+    start_oidc_login(client)
+    assert complete_callback(client).headers["Location"].endswith("/months")
 
     oidc_app.config["OIDC_ONLY"] = True
     response = client.get("/months")
@@ -400,16 +410,22 @@ def test_enabling_oidc_only_keeps_an_existing_oidc_session(oidc_app):
 
 
 def test_oidc_only_blocks_a_link_callback_started_before_the_mode_changed(oidc_app):
+    from app.extensions import db
+    from app.models import OidcIdentity
+
+    create_user(oidc_app, "alice")
     provider = install_fake_provider(oidc_app)
     client = oidc_app.test_client()
-    with client.session_transaction() as session:
-        session["oidc_flow"] = {"action": "link", "user_id": 1}
+    password_login(client, "alice")
+    pending_link = start_link(client)
     oidc_app.config["OIDC_ONLY"] = True
 
-    response = complete_callback(client, follow_redirects=True)
+    response = complete_callback(client, pending_link, follow_redirects=True)
     assert response.status_code == 200
-    assert b"Account linking is disabled while OIDC-only login is enabled" in response.data
+    assert b"Sign in with Test ID to continue" in response.data
     assert provider.callback_calls == 0
+    with oidc_app.app_context():
+        assert db.session.scalar(db.select(OidcIdentity)) is None
 
 
 def test_oidc_only_provider_failures_do_not_offer_password_fallback(oidc_only_app):
@@ -454,21 +470,27 @@ def test_local_user_can_link_oidc_without_changing_password_or_ownership(oidc_ap
     client = oidc_app.test_client()
 
     password_login(client, "alice")
-    started = client.post("/auth/oidc/link", follow_redirects=False)
-    assert started.status_code == 302
+    from app.extensions import db
+    from app.models import Month, OidcIdentity, OidcLinkApproval, ServerSession, User
+    from app.sessions import token_digest
+
+    started = start_link(client)
     assert provider.redirect_calls[-1]["redirect_uri"] == REDIRECT_URI
     assert provider.redirect_calls[-1]["prompt"] == "login"
     with client.session_transaction() as session:
-        assert session["oidc_flow"] == {"action": "link", "user_id": original["user_id"]}
+        assert session["oidc_flow"] == {"action": "link"}
+    with oidc_app.app_context():
+        approval = db.session.scalar(db.select(OidcLinkApproval))
+        server_session = db.session.get(ServerSession, approval.session_id)
+        assert approval.user_id == server_session.user_id == original["user_id"]
+        assert approval.state_digest == token_digest(provider.redirect_calls[-1]["state"])
 
-    completed = complete_callback(client)
+    completed = complete_callback(client, started)
     assert completed.status_code == 302
     assert completed.headers["Location"].endswith("/auth/oidc/settings")
 
-    from app.extensions import db
-    from app.models import Month, OidcIdentity, User
-
     with oidc_app.app_context():
+        assert db.session.scalar(db.select(OidcLinkApproval)) is None
         user = db.session.get(User, original["user_id"])
         month = db.session.get(Month, original["month_id"])
         identity = db.session.scalar(
@@ -510,47 +532,104 @@ def test_local_user_can_disconnect_and_replace_an_oidc_identity(oidc_app):
     settings = client.get("/auth/oidc/settings")
     assert b"Disconnect Test ID" in settings.data
 
-    disconnected = client.post("/auth/oidc/disconnect", follow_redirects=True)
+    wrong_password = client.post(
+        "/auth/oidc/disconnect", data={"password": "incorrect-password"}, follow_redirects=True
+    )
+    assert b"Password confirmation failed" in wrong_password.data
+    with oidc_app.app_context():
+        assert db.session.scalar(db.select(OidcIdentity)).subject == "wrong-subject"
+
+    disconnected = client.post("/auth/oidc/disconnect", data={"password": PASSWORD}, follow_redirects=True)
     assert b"Test ID disconnected" in disconnected.data
     with oidc_app.app_context():
         assert db.session.scalar(db.select(db.func.count()).select_from(OidcIdentity)) == 0
 
     provider.userinfo = provider.claims("correct-subject")
-    assert client.post("/auth/oidc/link").status_code == 302
+    pending_link = start_link(client)
     assert provider.redirect_calls[-1]["prompt"] == "login"
-    assert complete_callback(client).status_code == 302
+    assert complete_callback(client, pending_link).status_code == 302
     with oidc_app.app_context():
         replacement = db.session.scalar(db.select(OidcIdentity))
         assert replacement.subject == "correct-subject"
         assert replacement.user_id == alice["user_id"]
 
 
-def test_link_requires_recent_password_authentication_at_start_and_callback(oidc_app):
+def test_link_requires_current_password_and_unexpired_approval(oidc_app):
+    from app.extensions import db
+    from app.models import OidcIdentity, OidcLinkApproval, utc_now
+
     create_user(oidc_app, "alice")
     provider = install_fake_provider(oidc_app)
-    provider.userinfo = provider.claims("alice-subject")
     client = oidc_app.test_client()
 
     password_login(client, "alice")
-    with client.session_transaction() as session:
-        session["local_authenticated_at"] = 1
-    expired_start = client.post("/auth/oidc/link", follow_redirects=True)
-    assert b"Sign out and sign in with your password again" in expired_start.data
+    missing_password = client.post("/auth/oidc/link", follow_redirects=True)
+    assert b"Password confirmation failed" in missing_password.data
     assert provider.redirect_calls == []
 
-    client.post("/logout")
-    password_login(client, "alice")
-    assert client.post("/auth/oidc/link").status_code == 302
-    with client.session_transaction() as session:
-        session["local_authenticated_at"] = 1
-    expired_callback = complete_callback(client, follow_redirects=True)
-    assert b"account-linking request expired" in expired_callback.data
-
-    from app.extensions import db
-    from app.models import OidcIdentity
-
+    pending_link = start_link(client)
     with oidc_app.app_context():
-        assert db.session.scalar(db.select(db.func.count()).select_from(OidcIdentity)) == 0
+        approval = db.session.scalar(db.select(OidcLinkApproval))
+        approval.expires_at = utc_now() - timedelta(seconds=1)
+        db.session.commit()
+
+    expired_callback = complete_callback(client, pending_link, follow_redirects=True)
+    assert b"account-linking request expired" in expired_callback.data
+    with oidc_app.app_context():
+        assert db.session.scalar(db.select(OidcIdentity)) is None
+
+
+def test_link_callback_rejects_a_revoked_session(oidc_app):
+    from app.extensions import db
+    from app.models import OidcIdentity, ServerSession, utc_now
+
+    create_user(oidc_app, "alice")
+    provider = install_fake_provider(oidc_app)
+    client = oidc_app.test_client()
+    password_login(client, "alice")
+    pending_link = start_link(client)
+    with oidc_app.app_context():
+        record = db.session.scalar(db.select(ServerSession))
+        record.revoked_at = utc_now()
+        db.session.commit()
+
+    callback = complete_callback(client, pending_link, follow_redirects=True)
+
+    assert b"account-linking request expired" in callback.data
+    assert provider.callback_calls == 0
+    with oidc_app.app_context():
+        assert db.session.scalar(db.select(OidcIdentity)) is None
+
+
+def test_password_confirmation_limits_do_not_block_password_sign_in(oidc_app):
+    from app.extensions import db
+    from app.models import PasswordAttempt
+
+    create_user(oidc_app, "alice")
+    provider = install_fake_provider(oidc_app)
+    client = oidc_app.test_client()
+    password_login(client, "alice")
+    for _ in range(5):
+        response = client.post("/auth/oidc/link", data={"password": "incorrect-password"}, follow_redirects=True)
+        assert b"Password confirmation failed" in response.data
+    limited = client.post("/auth/oidc/link", data={"password": PASSWORD}, follow_redirects=True)
+    assert b"Password confirmation failed" in limited.data
+    assert provider.redirect_calls == []
+    password_login(oidc_app.test_client(), "alice")
+    with oidc_app.app_context():
+        assert db.session.scalars(db.select(PasswordAttempt.purpose)).all() == ["oidc_confirmation"] * 5
+
+
+def test_oidc_identity_changes_enforce_csrf(oidc_app):
+    create_user(oidc_app, "alice")
+    provider = install_fake_provider(oidc_app)
+    client = oidc_app.test_client()
+    password_login(client, "alice")
+    oidc_app.config["WTF_CSRF_ENABLED"] = True
+
+    for endpoint in ("/auth/oidc/link", "/auth/oidc/disconnect"):
+        assert client.post(endpoint, data={"password": PASSWORD}).status_code == 400
+    assert provider.redirect_calls == []
 
 
 def test_identity_linked_to_another_user_cannot_be_reassigned(oidc_app):
@@ -560,7 +639,7 @@ def test_identity_linked_to_another_user_cannot_be_reassigned(oidc_app):
     provider.userinfo = provider.claims("bob-subject", preferred_username="bob")
 
     from app.extensions import db
-    from app.models import OidcIdentity
+    from app.models import OidcIdentity, OidcLinkApproval
 
     with oidc_app.app_context():
         db.session.add(OidcIdentity(user_id=bob["user_id"], issuer=ISSUER, subject="bob-subject"))
@@ -568,8 +647,12 @@ def test_identity_linked_to_another_user_cannot_be_reassigned(oidc_app):
 
     client = oidc_app.test_client()
     password_login(client, "alice")
-    assert client.post("/auth/oidc/link").status_code == 302
-    response = complete_callback(client, follow_redirects=True)
+    pending_link = start_link(client)
+    with oidc_app.app_context():
+        approval = db.session.scalar(db.select(OidcLinkApproval))
+        assert approval.user_id == alice["user_id"]
+
+    response = complete_callback(client, pending_link, follow_redirects=True)
 
     assert response.status_code == 200
     assert b"cannot be connected to this account" in response.data
@@ -581,6 +664,7 @@ def test_identity_linked_to_another_user_cannot_be_reassigned(oidc_app):
         assert len(identities) == 1
         assert identities[0].user_id == bob["user_id"]
         assert identities[0].user_id != alice["user_id"]
+        assert db.session.scalar(db.select(OidcLinkApproval)) is None
 
 
 def test_unlinked_identity_is_refused_and_never_matched_by_username(oidc_app):
@@ -611,13 +695,16 @@ def test_unlinked_identity_is_refused_and_never_matched_by_username(oidc_app):
         assert db.session.scalar(db.select(db.func.count()).select_from(OidcIdentity)) == 0
 
 
-def test_linked_oidc_login_clears_the_old_session(oidc_app):
+def test_linked_oidc_login_issues_a_fresh_fixed_session(oidc_app, monkeypatch):
+    from app import sessions
+    from app.extensions import db
+    from app.models import OidcIdentity, ServerSession
+
+    clock = [datetime(2026, 12, 11, 12)]
+    monkeypatch.setattr(sessions, "utc_now", lambda: clock[0])
     alice = create_user(oidc_app, "alice", month_name="Linked Month")
     provider = install_fake_provider(oidc_app)
     provider.userinfo = provider.claims("linked-subject", email="updated@example.com")
-
-    from app.extensions import db
-    from app.models import OidcIdentity
 
     with oidc_app.app_context():
         db.session.add(
@@ -647,16 +734,60 @@ def test_linked_oidc_login_clears_the_old_session(oidc_app):
         assert "stale" not in session
         assert "local_authenticated_at" not in session
         assert "oidc_flow" not in session
+        token = session["session_token"]
 
     assert b"Linked Month" in client.get("/months").data
     settings = client.get("/auth/oidc/settings")
-    assert b"Disconnect Test ID" not in settings.data
+    assert b"Current password" in settings.data
     refused_disconnect = client.post("/auth/oidc/disconnect", follow_redirects=True)
-    assert b"Sign in with your local password again" in refused_disconnect.data
+    assert b"Password confirmation failed" in refused_disconnect.data
     with oidc_app.app_context():
         identity = db.session.scalar(db.select(OidcIdentity).where(OidcIdentity.subject == "linked-subject"))
         assert identity.email == "updated@example.com"
         assert identity.last_login_at is not None
+        record = db.session.scalar(db.select(ServerSession))
+        assert record.token_digest == sessions.token_digest(token)
+        assert record.auth_method == "oidc"
+        assert record.created_at == clock[0]
+        assert record.expires_at == clock[0] + timedelta(hours=oidc_app.config["AUTH_SESSION_HOURS"])
+
+    clock[0] += timedelta(hours=oidc_app.config["AUTH_SESSION_HOURS"])
+    assert client.get("/months").headers["Location"].startswith("/login")
+
+
+@pytest.mark.parametrize("oidc_only", [False, True])
+def test_unlinked_oidc_cannot_provision_accounts_even_with_legacy_setting(oidc_app, oidc_only):
+    from app.extensions import db
+    from app.models import Month, OidcIdentity, RegistrationGate, User
+    from app.schema_migrations import LEGACY_OWNER_PASSWORD_HASH, LEGACY_OWNER_USERNAME
+
+    with oidc_app.app_context():
+        owner = User(username=LEGACY_OWNER_USERNAME, password_hash=LEGACY_OWNER_PASSWORD_HASH)
+        db.session.add(owner)
+        db.session.flush()
+        month = Month(name="Preserved legacy month", user_id=owner.id)
+        db.session.add(month)
+        db.session.commit()
+        owner_id, month_id = owner.id, month.id
+
+    oidc_app.config.update(OIDC_ONLY=oidc_only, OIDC_AUTO_PROVISION=True)
+    provider = install_fake_provider(oidc_app)
+    provider.userinfo = provider.claims("unlinked-subject", preferred_username="new-owner")
+    client = oidc_app.test_client()
+    start_oidc_login(client)
+    response = complete_callback(client, follow_redirects=True)
+
+    assert response.status_code == 200
+    assert b"No linked account was found" in response.data
+    assert client.get("/months").headers["Location"].startswith("/login")
+    if oidc_only:
+        assert b"Ask the administrator to help link your account" in response.data
+        assert b"Sign in with your password" not in response.data
+    with oidc_app.app_context():
+        assert db.session.scalars(db.select(User.id)).all() == [owner_id]
+        assert db.session.get(Month, month_id).user_id == owner_id
+        assert db.session.scalar(db.select(OidcIdentity)) is None
+        assert db.session.get(RegistrationGate, 1) is None
 
 
 @pytest.mark.parametrize(
@@ -717,9 +848,9 @@ def test_link_provider_error_preserves_the_local_login(oidc_app):
     client = oidc_app.test_client()
 
     password_login(client, "alice")
-    assert client.post("/auth/oidc/link").status_code == 302
+    pending_link = start_link(client)
     provider.callback_error = RuntimeError("provider rejected request")
-    response = complete_callback(client, follow_redirects=True)
+    response = complete_callback(client, pending_link, follow_redirects=True)
 
     assert response.status_code == 200
     assert b"Identity provider sign-in failed" in response.data
@@ -748,38 +879,3 @@ def test_disabled_oidc_routes_return_not_found_and_logout_clears_session(local_a
     with client.session_transaction() as session:
         assert dict(session) == {}
     assert client.get("/months").status_code == 302
-
-
-@pytest.mark.parametrize("oidc_only", [False, True])
-def test_unlinked_oidc_cannot_provision_accounts_even_with_legacy_setting(oidc_app, oidc_only):
-    from app.extensions import db
-    from app.models import Month, OidcIdentity, RegistrationGate, User
-    from app.schema_migrations import LEGACY_OWNER_PASSWORD_HASH, LEGACY_OWNER_USERNAME
-
-    with oidc_app.app_context():
-        owner = User(username=LEGACY_OWNER_USERNAME, password_hash=LEGACY_OWNER_PASSWORD_HASH)
-        db.session.add(owner)
-        db.session.flush()
-        month = Month(name="Preserved legacy month", user_id=owner.id)
-        db.session.add(month)
-        db.session.commit()
-        owner_id, month_id = owner.id, month.id
-
-    oidc_app.config.update(OIDC_ONLY=oidc_only, OIDC_AUTO_PROVISION=True)
-    provider = install_fake_provider(oidc_app)
-    provider.userinfo = provider.claims("unlinked-subject", preferred_username="new-owner")
-    client = oidc_app.test_client()
-    start_oidc_login(client)
-    response = complete_callback(client, follow_redirects=True)
-
-    assert response.status_code == 200
-    assert b"No linked account was found" in response.data
-    assert client.get("/months").headers["Location"].startswith("/login")
-    if oidc_only:
-        assert b"Ask the administrator to help link your account" in response.data
-        assert b"Sign in with your password" not in response.data
-    with oidc_app.app_context():
-        assert db.session.scalars(db.select(User.id)).all() == [owner_id]
-        assert db.session.get(Month, month_id).user_id == owner_id
-        assert db.session.scalar(db.select(OidcIdentity)) is None
-        assert db.session.get(RegistrationGate, 1) is None

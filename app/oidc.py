@@ -2,17 +2,18 @@ from __future__ import annotations
 
 import secrets
 from collections.abc import Mapping
-from time import time
+from datetime import timedelta
 from urllib.parse import urlsplit
 
 from authlib.integrations.flask_client import OAuth
-from flask import Blueprint, abort, current_app, flash, redirect, render_template, session, url_for
+from flask import Blueprint, abort, current_app, flash, g, redirect, render_template, request, session, url_for
 from flask_login import current_user, login_required
 from sqlalchemy.exc import IntegrityError
 
 from .extensions import db
-from .models import OidcIdentity, User, utc_now
-from .sessions import start_session
+from .models import OidcIdentity, OidcLinkApproval, User, utc_now
+from .password_checks import verify_password
+from .sessions import lock_current_session, start_session, token_digest
 
 bp = Blueprint("oidc", __name__, url_prefix="/auth/oidc")
 
@@ -24,7 +25,7 @@ _CORE_SETTINGS = (
     "OIDC_CLIENT_SECRET",
     "OIDC_REDIRECT_URI",
 )
-_LINK_WINDOW_SECONDS = 15 * 60
+_LINK_WINDOW = timedelta(minutes=5)
 
 
 def init_oidc(app) -> None:
@@ -128,9 +129,11 @@ def _client():
     return current_app.extensions[_EXTENSION_KEY].create_client("oidc")
 
 
-def _authorization_redirect(action: str, user_id: int | None = None):
-    session[_FLOW_KEY] = {"action": action, "user_id": user_id}
+def _authorization_redirect(action: str, state: str | None = None):
+    session[_FLOW_KEY] = {"action": action}
     authorization_parameters = {"nonce": secrets.token_urlsafe(32)}
+    if state is not None:
+        authorization_parameters["state"] = state
     if action == "link":
         authorization_parameters["prompt"] = "login"
     try:
@@ -170,7 +173,6 @@ def settings():
     return render_template(
         "auth_settings.html",
         identity=identity,
-        can_disconnect=not current_app.config["OIDC_ONLY"] and _recent_local_authentication(),
         oidc_only=current_app.config["OIDC_ONLY"],
         oidc_display_name=current_app.config["OIDC_DISPLAY_NAME"],
     )
@@ -183,8 +185,7 @@ def link():
     if current_app.config["OIDC_ONLY"]:
         flash("Account linking is disabled while OIDC-only login is enabled.", "warning")
         return redirect(url_for("oidc.settings"))
-    if not _recent_local_authentication():
-        flash("Sign out and sign in with your password again before connecting an identity provider.", "warning")
+    if not _confirm_password():
         return redirect(url_for("oidc.settings"))
 
     existing = db.session.scalar(
@@ -196,7 +197,19 @@ def link():
     if existing is not None:
         flash(f"{current_app.config['OIDC_DISPLAY_NAME']} is already connected.")
         return redirect(url_for("oidc.settings"))
-    return _authorization_redirect("link", current_user.id)
+    state = secrets.token_urlsafe(32)
+    now = utc_now()
+    db.session.execute(db.delete(OidcLinkApproval).where(OidcLinkApproval.expires_at <= now))
+    db.session.add(
+        OidcLinkApproval(
+            state_digest=token_digest(state),
+            user_id=current_user.id,
+            session_id=g.auth_session.id,
+            expires_at=now + _LINK_WINDOW,
+        )
+    )
+    db.session.commit()
+    return _authorization_redirect("link", state)
 
 
 @bp.post("/disconnect")
@@ -209,11 +222,7 @@ def disconnect():
             "warning",
         )
         return redirect(url_for("oidc.settings"))
-    if not _recent_local_authentication():
-        flash(
-            f"Sign in with your local password again before disconnecting {current_app.config['OIDC_DISPLAY_NAME']}.",
-            "warning",
-        )
+    if not _confirm_password():
         return redirect(url_for("oidc.settings"))
 
     identity = db.session.scalar(
@@ -238,8 +247,11 @@ def callback():
     flow = session.pop(_FLOW_KEY, None)
     if not isinstance(flow, dict) or flow.get("action") not in {"login", "link"}:
         return _authentication_failed("The sign-in request expired. Please try again.")
-    if flow["action"] == "link" and current_app.config["OIDC_ONLY"]:
-        return _authentication_failed("Account linking is disabled while OIDC-only login is enabled.", flow)
+    if flow["action"] == "link":
+        if current_app.config["OIDC_ONLY"]:
+            return _authentication_failed("Account linking is disabled while OIDC-only login is enabled.", flow)
+        if not current_user.is_authenticated or not request.args.get("state"):
+            return _authentication_failed("The account-linking request expired. Start again from Account.", flow)
 
     try:
         token = _client().authorize_access_token()
@@ -281,20 +293,26 @@ def _validated_identity(claims) -> tuple[str, str, str | None] | None:
 def _complete_link(flow: dict, issuer: str, subject: str, email: str | None):
     if current_app.config["OIDC_ONLY"]:
         return _authentication_failed("Account linking is disabled while OIDC-only login is enabled.", flow)
-    expected_user_id = flow.get("user_id")
-    if (
-        not current_user.is_authenticated
-        or not isinstance(expected_user_id, int)
-        or current_user.id != expected_user_id
-        or not _recent_local_authentication()
-    ):
-        return _authentication_failed("The account-linking request expired. Please sign in again.", flow)
+    if not lock_current_session():
+        return _authentication_failed("The account-linking request expired. Start again from Account.", flow)
+
+    consumed = db.session.execute(
+        db.delete(OidcLinkApproval).where(
+            OidcLinkApproval.state_digest == token_digest(request.args["state"]),
+            OidcLinkApproval.user_id == current_user.id,
+            OidcLinkApproval.session_id == g.auth_session.id,
+            OidcLinkApproval.expires_at > utc_now(),
+        )
+    )
+    if consumed.rowcount != 1:
+        return _authentication_failed("The account-linking request expired. Start again from Account.", flow)
 
     claimed = db.session.scalar(
         db.select(OidcIdentity).where(OidcIdentity.issuer == issuer, OidcIdentity.subject == subject)
     )
     if claimed is not None:
         if claimed.user_id != current_user.id:
+            db.session.commit()
             return _authentication_failed("That identity cannot be connected to this account.", flow)
         if email is not None:
             claimed.email = email
@@ -309,15 +327,19 @@ def _complete_link(flow: dict, issuer: str, subject: str, email: str | None):
         )
     )
     if current_provider is not None:
+        db.session.commit()
         return _authentication_failed("This account already has an identity provider connection.", flow)
 
-    db.session.add(OidcIdentity(user_id=current_user.id, issuer=issuer, subject=subject, email=email))
     try:
-        db.session.commit()
+        # A uniqueness refusal rolls back the identity write and still consumes the approval.
+        with db.session.begin_nested():
+            db.session.add(OidcIdentity(user_id=current_user.id, issuer=issuer, subject=subject, email=email))
+            db.session.flush()
     except IntegrityError:
-        db.session.rollback()
+        db.session.commit()
         return _authentication_failed("That identity cannot be connected to this account.", flow)
 
+    db.session.commit()
     flash(f"{current_app.config['OIDC_DISPLAY_NAME']} connected successfully.", "success")
     return redirect(url_for("oidc.settings"))
 
@@ -343,15 +365,17 @@ def _complete_login(issuer: str, subject: str, email: str | None):
     return redirect(url_for("main.login"))
 
 
-def _recent_local_authentication() -> bool:
-    if current_app.config["OIDC_ONLY"]:
-        return False
-    authenticated_at = session.get("local_authenticated_at")
-    return (
-        session.get("auth_method") == "password"
-        and isinstance(authenticated_at, int)
-        and 0 <= int(time()) - authenticated_at <= _LINK_WINDOW_SECONDS
-    )
+def _confirm_password():
+    password = request.form.get("password", "")
+    if (
+        0 < len(password) <= 128
+        and verify_password(current_user.username, password, purpose="oidc_confirmation", expected_user=current_user)
+        is not None
+        and lock_current_session()
+    ):
+        return True
+    flash("Password confirmation failed. Try again later.", "error")
+    return False
 
 
 def _log_in(user: User):

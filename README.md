@@ -180,9 +180,8 @@ The app identifies an external account by the provider's immutable issuer and
 subject values. It never links an existing account by email, display name or
 username. An existing user should sign in with their local password and use the
 account-linking action before signing in through Pocket ID. Once linked, either
-sign-in method opens the same local account and data. A recently password-authenticated
-user can also disconnect Pocket ID from the Account page if the wrong identity
-was linked or the connection needs to be replaced.
+sign-in method opens the same local account and data. Enter the current local
+password each time you link or disconnect an identity from the Account page.
 
 To require Pocket ID for authentication, first connect every required existing
 local account and verify that OIDC login reaches the correct financial data. Then set

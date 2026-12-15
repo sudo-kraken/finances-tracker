@@ -3,7 +3,6 @@
 from datetime import timedelta
 from hashlib import sha256
 from secrets import token_urlsafe
-from time import time
 
 from flask import abort, current_app, g, session
 from flask_login import login_user, logout_user
@@ -56,8 +55,6 @@ def start_session(user, method):
     login_user(user, remember=False, fresh=True)
     session["session_token"] = token
     session["auth_method"] = method
-    if method == "password":
-        session["local_authenticated_at"] = int(time())
 
 
 def lock_current_session():
