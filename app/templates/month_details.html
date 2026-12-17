@@ -23,9 +23,9 @@
       <button type="button" class="btn btn-secondary" data-bs-toggle="modal" data-bs-target="#editMonthModal">
         Rename Month
       </button>
-      <form method="post" action="{{ url_for('main.delete_month', month_id=month.id) }}" onsubmit="return confirm('Delete this month?');">
+      <form method="post" action="{{ url_for('main.delete_month', month_id=month.id) }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <button type="submit" class="btn btn-danger">Delete Month</button>
+        <button type="submit" class="btn btn-secondary">Move to Trash</button>
       </form>
     </div>
   </header>

@@ -39,6 +39,9 @@ amount_validators = [
 
 
 class RegistrationForm(FlaskForm):
+    invite_token = PasswordField(
+        "Invitation token", validators=[InputRequired(), Length(max=128)], filters=[strip_text]
+    )
     username = StringField(
         "Username",
         filters=[strip_text],

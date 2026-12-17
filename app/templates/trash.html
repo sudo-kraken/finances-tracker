@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Trash - Finance Tracker{% endblock %}
+{% block content %}
+<div class="page-shell">
+  <header class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <h1 class="h2 mb-0">Trash</h1>
+    <a class="btn btn-secondary" href="{{ url_for('main.months') }}">Back to Months</a>
+  </header>
+  <ul class="list-group">
+    {% for month in months %}
+      <li class="list-group-item month-list-item">
+        <span>{{ month.name }}</span>
+        <div class="month-actions">
+          <form method="post" action="{{ url_for('main.restore_month', month_id=month.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="trash_token" value="{{ month.trash_token }}">
+            <button type="submit" class="btn btn-primary btn-sm">Restore</button>
+          </form>
+          <a class="btn btn-danger btn-sm" href="{{ url_for('main.purge_month', month_id=month.id) }}">Delete Permanently</a>
+        </div>
+      </li>
+    {% else %}
+      <li class="list-group-item empty-state">Trash is empty.</li>
+    {% endfor %}
+  </ul>
+</div>
+{% endblock %}

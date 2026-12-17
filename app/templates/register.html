@@ -9,12 +9,16 @@
       {{ form.hidden_tag() }}
       {{ csrf_errors(form, "register-csrf-errors") }}
       <div class="mb-3">
+        <label class="form-label" for="register-invite-token">{{ form.invite_token.label.text }}</label>
+        {{ form.invite_token(class="form-control", id="register-invite-token", autocomplete="off", required=true) }}
+        {{ field_errors(form.invite_token, "register-invite-token-errors") }}
+      </div>
+      <div class="mb-3">
         <label class="form-label" for="register-username">{{ form.username.label.text }}</label>
         {{ form.username(
           class="form-control" ~ (" is-invalid" if form.username.errors else ""),
           id="register-username",
           autocomplete="username",
-          autofocus=true,
           aria_describedby="register-username-errors",
           aria_invalid="true" if form.username.errors else "false"
         ) }}

@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import os
 
-from flask import Flask, flash, redirect, session, url_for
-from flask_login import current_user, logout_user
+from flask import Flask, flash, g, redirect, url_for
+from flask_login import current_user
 from sqlalchemy import event
 
 from .config import Config
 from .extensions import csrf, db, login_manager
+from .sessions import revoke_sessions
 
 
 def create_app(config_overrides: dict | None = None) -> Flask:
@@ -50,6 +51,8 @@ def create_app(config_overrides: dict | None = None) -> Flask:
 
         upgrade_schema(db.engine, db.metadata)
 
+    from .invites import bp as invites_bp
+    from .invites import can_manage_invites, register_invite_commands
     from .oidc import bp as oidc_bp
     from .oidc import init_oidc
     from .routes import bp as main_bp
@@ -57,12 +60,14 @@ def create_app(config_overrides: dict | None = None) -> Flask:
     init_oidc(app)
     app.register_blueprint(main_bp)
     app.register_blueprint(oidc_bp)
+    app.register_blueprint(invites_bp)
+    app.jinja_env.globals["can_manage_invites"] = can_manage_invites
+    register_invite_commands(app)
 
     @app.before_request
     def enforce_oidc_only_sessions():
-        if app.config["OIDC_ONLY"] and current_user.is_authenticated and session.get("auth_method") != "oidc":
-            session.clear()
-            logout_user()
+        if current_user.is_authenticated and app.config["OIDC_ONLY"] and g.auth_session.auth_method != "oidc":
+            revoke_sessions()
             flash(f"Sign in with {app.config['OIDC_DISPLAY_NAME']} to continue.", "warning")
             return redirect(url_for("main.login"))
         return None
