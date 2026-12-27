@@ -12,6 +12,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  container:
+    name: Production container
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and check startup with a persistent SQLite volume
+        run: |
+          docker build -t tracker:test .
+          docker run -d --name tracker -v tracker-db:/app/app/db -e SECRET_KEY="$(openssl rand -hex 32)" tracker:test
+          trap 'docker logs tracker' EXIT
+          for attempt in {1..30}; do
+            if docker exec tracker curl -fsS http://localhost:7070/health; then
+              docker exec tracker test -s /app/app/db/finances.db
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+
   lint:
     name: Lint
     runs-on: ubuntu-24.04
@@ -60,6 +83,7 @@ jobs:
           - "3.12"
           - "3.13"
           - "3.14"
+          - "3.15"
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

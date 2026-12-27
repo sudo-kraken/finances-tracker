@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import csv
 from contextlib import contextmanager
 from decimal import Decimal
 from html.parser import HTMLParser
+from io import StringIO
 from types import SimpleNamespace
 
 import pytest
@@ -40,9 +42,8 @@ class FormInspector(HTMLParser):
                 self._form["csrf_tokens"].append(attributes.get("value", ""))
         elif tag == "select" and self._form is not None:
             self._select_name = attributes.get("name")
-        elif tag == "option" and self._form is not None and self._select_name:
-            if "selected" in attributes:
-                self._form["selected"][self._select_name] = attributes.get("value")
+        elif tag == "option" and self._form is not None and self._select_name and "selected" in attributes:
+            self._form["selected"][self._select_name] = attributes.get("value")
 
     def handle_endtag(self, tag):
         if tag == "select":
@@ -135,6 +136,30 @@ def build_finances(db, username="alice"):
         linked_income=linked_income,
         ordinary_income=ordinary_income,
     )
+
+
+def test_month_export_is_private_and_spreadsheet_safe(client, db):
+    alice = build_finances(db)
+    bob = build_finances(db, "bob")
+    alice.source.name = "Bills, £"
+    alice.ordinary_income.name = "  =1+1"
+    db.session.commit()
+    url = f"/months/{alice.month.id}/export.csv"
+    assert client.get(url).status_code == 302
+    log_in(client, "alice")
+    assert client.get(f"/months/{bob.month.id}/export.csv").status_code == 404
+    page = client.get(f"/months/{alice.month.id}")
+    assert page.cache_control.no_store
+    assert url in page.text
+    response = client.get(url)
+    assert response.cache_control.no_store
+    assert response.mimetype == "text/csv"
+    rows = list(csv.DictReader(StringIO(response.data.decode("utf-8-sig"))))
+    assert sorted(row["Type"] for row in rows) == ["Income", "Transfer in", "Transfer out"]
+    salary = next(row for row in rows if row["Type"] == "Income")
+    assert salary["Account"] == "Bills, £"
+    assert salary["Name"] == "'  =1+1"
+    assert salary["Amount"] == "100.00"
 
 
 @contextmanager

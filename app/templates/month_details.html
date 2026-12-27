@@ -16,6 +16,7 @@
         <i class="fa-solid fa-arrow-left" aria-hidden="true"></i>
         Back to Months
       </a>
+      <a href="{{ url_for('main.export_month', month_id=month.id) }}" class="btn btn-secondary">Export CSV</a>
       <form method="post" action="{{ url_for('main.duplicate_month', month_id=month.id) }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <button type="submit" class="btn btn-dark">Duplicate Month</button>

@@ -63,6 +63,7 @@ Create an account, sign in, and manage accounts, bills and incomes within monthl
 - Per-user financial workspaces protected by Flask-Login
 - Optional OpenID Connect sign-in, including an OIDC-only mode
 - Monthly workspaces with accounts, bills and incomes
+- **Export CSV** on each month downloads bills and income across its accounts. Filter out both transfer types when calculating external income and spending. Treat the download as private financial data.
 - Accurate Decimal handling for money values
 - Persistent SQLite storage with automatic schema upgrades
 - `/health` endpoint for liveness checks
@@ -72,7 +73,9 @@ Create an account, sign in, and manage accounts, bills and incomes within monthl
 ## Prerequisites
 
 - [Docker](https://www.docker.com/) / [Kubernetes](https://kubernetes.io/)
-- (Alternatively) [uv](https://docs.astral.sh/uv/) and Python 3.10 or newer for local development
+- For local development, use [uv](https://docs.astral.sh/uv/) and Python 3.15. Existing Python 3.10–3.14 installations remain in the test matrix.
+
+The container runs Python 3.15.3. Before upgrading, back up your database with the app stopped. Keep the existing volume mounted at `/app/app/db` and preserve your database URI, secret key and sign-in settings. Startup applies any outstanding schema upgrades automatically.
 
 ## Quick start
 

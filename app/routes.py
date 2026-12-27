@@ -1,8 +1,22 @@
+import csv
 from decimal import Decimal
+from io import StringIO
 from time import time
 
 from dateutil.relativedelta import relativedelta
-from flask import Blueprint, abort, current_app, flash, jsonify, redirect, render_template, request, session, url_for
+from flask import (
+    Blueprint,
+    Response,
+    abort,
+    current_app,
+    flash,
+    jsonify,
+    redirect,
+    render_template,
+    request,
+    session,
+    url_for,
+)
 from flask_login import current_user, login_required, login_user, logout_user
 from sqlalchemy.exc import IntegrityError
 
@@ -214,6 +228,57 @@ def months():
 
     months_list = Month.query.filter_by(user_id=current_user.id).order_by(Month.created_at.desc()).all()
     return render_template("months.html", form=form, months=months_list, month_edit_form=MonthForm())
+
+
+def _csv_text(value):
+    # Keep user-entered labels from becoming spreadsheet formulas.
+    text = value or ""
+    if text.lstrip().startswith(("=", "+", "-", "@")):
+        return "'" + text
+    return text
+
+
+@bp.get("/months/<int:month_id>/export.csv")
+@login_required
+def export_month(month_id):
+    month = _owned_month_or_404(month_id)
+    output = StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(["Account", "Type", "Name", "Owner or contributor", "Category", "Due", "Paid", "Amount"])
+    linked = {bill.linked_income_id for account in month.accounts for bill in account.bills if bill.linked_income_id}
+    for account in month.accounts:
+        name = _csv_text(account.name)
+        for bill in account.bills:
+            writer.writerow(
+                [
+                    name,
+                    "Transfer out" if bill.linked_income_id else "Bill",
+                    _csv_text(bill.name),
+                    _csv_text(bill.owner),
+                    _csv_text(bill.category),
+                    bill.due_date,
+                    "Yes" if bill.is_paid else "No",
+                    f"{bill.amount:.2f}",
+                ]
+            )
+        for income in account.incomes:
+            writer.writerow(
+                [
+                    name,
+                    "Transfer in" if income.id in linked else "Income",
+                    _csv_text(income.name),
+                    _csv_text(income.contributor),
+                    "",
+                    "",
+                    "",
+                    f"{income.amount:.2f}",
+                ]
+            )
+    return Response(
+        output.getvalue().encode("utf-8-sig"),
+        mimetype="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="month-{month.id}.csv"'},
+    )
 
 
 @bp.route("/months/<int:month_id>", methods=["GET", "POST"])
