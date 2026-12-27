@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 
-from flask import Flask, flash, redirect, session, url_for
+from flask import Flask, flash, redirect, request, session, url_for
 from flask_login import current_user, logout_user
 from sqlalchemy import event
 
@@ -69,6 +69,11 @@ def create_app(config_overrides: dict | None = None) -> Flask:
 
     @app.after_request
     def add_security_headers(response):
+        if request.endpoint != "static":
+            response.cache_control.no_store = True
+        response.headers.setdefault(
+            "Content-Security-Policy", "base-uri 'self'; frame-ancestors 'none'; object-src 'none'"
+        )
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "same-origin")
