@@ -59,8 +59,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /months/{id}", s.serveSPA)
 	mux.HandleFunc("GET /auth/oidc/settings", s.handleOidcSettingsPage)
 
-	// Embedded static assets (no Cache-Control: no-store).
-	mux.Handle("GET /assets/", http.StripPrefix("/assets/", http.FileServer(http.FS(webui.Assets()))))
+	// Embedded static assets (no Cache-Control: no-store). The embedded FS
+	// mirrors the URL layout (dist/assets/... under /assets/...), so no
+	// StripPrefix: stripping it would make the FileServer look for the files
+	// one directory too high.
+	mux.Handle("GET /assets/", http.FileServer(http.FS(webui.Assets())))
 
 	// Session/CSRF/me.
 	mux.HandleFunc("GET /api/csrf", s.handleCSRF)
