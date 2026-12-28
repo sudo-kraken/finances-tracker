@@ -3,7 +3,7 @@
 
 ### Finances Tracker
 
-_A small Flask application for tracking monthly finances. Built with SQLite and uv, and designed for local or containerised runs._
+_A small self-hosted application for tracking monthly finances. Now built with Go and React, backed by SQLite (or PostgreSQL/MySQL), designed for local or containerised runs._
 
 _Current release: [v1.2.5](https://github.com/sudo-kraken/finances-tracker/releases/tag/v1.2.5)_
 
@@ -11,7 +11,7 @@ _Current release: [v1.2.5](https://github.com/sudo-kraken/finances-tracker/relea
 
 <div align="center">
 
-[![Docker](https://img.shields.io/github/v/tag/sudo-kraken/finances-tracker?sort=semver&label=release&logo=docker&style=for-the-badge&logoColor=white&color=blue)](https://github.com/sudo-kraken/finances-tracker/pkgs/container/finances-tracker) [![Helm](https://img.shields.io/badge/dynamic/yaml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fsudo-kraken%2Fhelm-charts%2Frefs%2Fheads%2Fmain%2Fcharts%2Ffinances-tracker%2FChart.yaml&query=%24.version&label=&logo=helm&style=for-the-badge&logoColor=0F1487&color=white)](https://github.com/sudo-kraken/helm-charts/tree/main/charts/finances-tracker) [![Python](https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2Fsudo-kraken%2Ffinances-tracker%2Fmain%2Fpyproject.toml&logo=python&logoColor=yellow&color=3776AB&style=for-the-badge)](https://github.com/sudo-kraken/finances-tracker/blob/main/pyproject.toml)
+[![Docker](https://img.shields.io/github/v/tag/sudo-kraken/finances-tracker?sort=semver&label=release&logo=docker&style=for-the-badge&logoColor=white&color=blue)](https://github.com/sudo-kraken/finances-tracker/pkgs/container/finances-tracker) [![Helm](https://img.shields.io/badge/dynamic/yaml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fsudo-kraken%2Fhelm-charts%2Frefs%2Fheads%2Fmain%2Fcharts%2Ffinances-tracker%2FChart.yaml&query=%24.version&label=&logo=helm&style=for-the-badge&logoColor=0F1487&color=white)](https://github.com/sudo-kraken/helm-charts/tree/main/charts/finances-tracker) [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white&style=for-the-badge)](https://github.com/sudo-kraken/finances-tracker/blob/main/server/go.mod)
 </div>
 
 <div align="center">
@@ -49,43 +49,52 @@ _Current release: [v1.2.5](https://github.com/sudo-kraken/finances-tracker/relea
 
 ## Overview
 
-Create an account, sign in, and manage accounts, bills and incomes within monthly workspaces. The app uses Decimal handling for money values and provides a `/health` endpoint for orchestration.
+Create an account, sign in, and manage accounts, bills and incomes within monthly workspaces. The app uses fixed-precision money values and provides a `/health` endpoint for orchestration.
 
 ## Architecture at a glance
 
-- Flask app factory with `app:app` WSGI target
-- SQLAlchemy for persistence
-- Flask-Login for session management
+- Go HTTP server (`server/`) — standard library router, embedded React bundle
+- Same database schema and automatic in-place migrations as the previous Python version
+- Werkzeug-compatible password hashing so existing accounts and databases carry over untouched
+- React + Vite + TypeScript single-page app (`web/`) with Bootstrap 5
 - Health endpoint `GET /health`
 
 ## Features
 
-- Per-user financial workspaces protected by Flask-Login
+- Per-user financial workspaces protected by signed session cookies
 - Optional OpenID Connect sign-in, including an OIDC-only mode
 - Monthly workspaces with accounts, bills and incomes
 - **Export CSV** on each month downloads bills and income across its accounts. Filter out both transfer types when calculating external income and spending. Treat the download as private financial data.
-- Accurate Decimal handling for money values
-- Persistent SQLite storage with automatic schema upgrades
+- Fixed two-decimal money handling
+- Persistent SQLite storage with automatic schema upgrades (PostgreSQL and MySQL supported)
 - `/health` endpoint for liveness checks
-- Reproducible local development with uv
-- Prebuilt container image on GHCR
+- Single statically linked binary; no runtime interpreter required
+- Prebuilt multi-arch container image on GHCR
 
 ## Prerequisites
 
 - [Docker](https://www.docker.com/) / [Kubernetes](https://kubernetes.io/)
-- For local development, use [uv](https://docs.astral.sh/uv/) and Python 3.15. Existing Python 3.10–3.14 installations remain in the test matrix.
+- For local development: [Go 1.26+](https://go.dev/) and [Node 22+](https://nodejs.org/)
 
-The container runs Python 3.15.3. Before upgrading, back up your database with the app stopped. Keep the existing volume mounted at `/app/app/db` and preserve your database URI, secret key and sign-in settings. Startup applies any outstanding schema upgrades automatically.
+The container ships a single compiled binary. Before upgrading, back up your
+database with the app stopped. Keep the existing volume mounted at `/app/app/db`
+and preserve your database URI, secret key and sign-in settings. Startup applies
+any outstanding schema upgrades automatically; existing databases (including
+password hashes created by the previous Python version) keep working unchanged.
 
 ## Quick start
 
-Local development with uv
+Local development:
 
 ```bash
-export SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
-uv sync --all-extras
-uv run flask --app app:app run --host 0.0.0.0 --port ${PORT:-7070}
+export SECRET_KEY="$(openssl rand -hex 32)"
+cd web && npm ci && npm run build && cd ..
+cd server && go run ./cmd/server
 ```
+
+The server serves the built React app and listens on `${PORT:-7070}`. For
+frontend development with live reload, run `npm run dev` in `web/` and the API
+server in `server/` separately.
 
 ## Docker
 
@@ -130,11 +139,9 @@ For production use, override values such as `secret.create=false` and provide yo
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | PORT | no | 7070 | Port to bind |
-| WEB_CONCURRENCY | no | 2 | Gunicorn worker processes |
-| SECRET_KEY | yes |  | Long random key used to protect sessions and CSRF tokens |
-| DATABASE_FOLDER | no | app/db | Folder for the bundled SQLite database |
-| SQLALCHEMY_DATABASE_URI | no | sqlite:///\<DATABASE_FOLDER\>/finances.db | Advanced database URI override; the packaged app includes only the SQLite driver |
-| FINANCES_TESTING | no | 0 | Enables test configuration |
+| SECRET_KEY | yes |  | Long random key used to protect session cookies and CSRF tokens |
+| DATABASE_FOLDER | no | /app/app/db (container) | Folder for the bundled SQLite database |
+| SQLALCHEMY_DATABASE_URI | no | sqlite:///\<DATABASE_FOLDER\>/finances.db | Database URI override (same variable name as before); supports SQLite, PostgreSQL and MySQL |
 | ALLOW_REGISTRATION | no | false | Allow additional users after the first account is created |
 | SESSION_COOKIE_SECURE | no | false | Only send session cookies over HTTPS |
 | OIDC_ISSUER_URL | no |  | OpenID Connect issuer base URL, such as `https://id.example.com`; required with the other core OIDC variables when OIDC is enabled |
@@ -149,7 +156,6 @@ For production use, override values such as `secret.create=false` and provide yo
 
 ```dotenv
 PORT=7070
-WEB_CONCURRENCY=2
 SECRET_KEY=replace-with-a-long-random-value
 DATABASE_FOLDER=/app/app/db
 SQLALCHEMY_DATABASE_URI=sqlite:////app/app/db/finances.db
@@ -260,9 +266,8 @@ first subsequently registered user.
 
 ## Data and backups
 
-- For SQLite, mount a volume to persist `app/db/finances.db` when using Docker.
-- The packaged application and container support SQLite. A custom external
-  database URI requires installing its Python driver in a custom build.
+- For SQLite, mount a volume to persist `/app/app/db/finances.db` when using Docker.
+- The packaged container supports SQLite, PostgreSQL and MySQL out of the box.
 
 ## Production notes
 
@@ -273,10 +278,17 @@ first subsequently registered user.
 ## Development
 
 ```bash
-uv run ruff check --fix .
-uv run ruff format .
-uv run pytest --cov
+# Backend: format, vet and test
+cd server && gofmt -l . && go vet ./... && go test ./...
+
+# Frontend: install, lint and build
+cd web && npm ci && npm run lint && npm run build
+
+# Full production image (React bundle + Go binary)
+docker build -t finances-tracker .
 ```
+
+`FINANCES_TESTING` is no longer required; tests configure the server directly.
 
 ## Troubleshooting
 
