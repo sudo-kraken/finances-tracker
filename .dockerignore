@@ -3,6 +3,7 @@
 .venv
 .cache
 .pytest_cache
+.ruff_cache
 .coverage
 .env
 *.env
@@ -11,6 +12,10 @@
 **/*.db
 **/*.sqlite
 **/*.sqlite3
-app/db
-htmlcov
+app
 tests
+fuzz
+htmlcov
+node_modules
+web/dist
+server/webui/dist

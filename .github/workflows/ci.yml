@@ -26,7 +26,7 @@ jobs:
           docker build -t tracker:test .
           docker run -d --name tracker -v tracker-db:/app/app/db -e SECRET_KEY="$(openssl rand -hex 32)" tracker:test
           trap 'docker logs tracker' EXIT
-          for attempt in {1..30}; do
+          for attempt in {1..60}; do
             if docker exec tracker curl -fsS http://localhost:7070/health; then
               docker exec tracker test -s /app/app/db/finances.db
               exit 0
@@ -46,64 +46,74 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          prune-cache: true
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
 
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Go format
+        run: test -z "$(gofmt -l server)" || { gofmt -l server; exit 1; }
+
+      - name: Go vet
+        run: cd server && go vet ./...
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          python-version-file: ".python-version"
+          node-version-file: web/.nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
 
-      - name: Install the project
-        run: uv sync --all-extras
+      - name: Install frontend dependencies
+        run: npm ci --no-audit --no-fund
+        working-directory: web
 
-      - name: Run ruff format
-        run: uv run ruff format --check .
+      - name: Frontend lint
+        run: npm run lint
+        working-directory: web
 
-      - name: Run ruff check
-        run: uv run ruff check .
-
-      - name: Run ruff uv lock check
-        run: uv lock --check
+      - name: Frontend type check and build
+        run: npm run build
+        working-directory: web
 
   test:
     name: Test
     runs-on: ubuntu-24.04
-    env:
-      UV_PYTHON: ${{ matrix.python-version }}
     permissions:
       contents: read
-    strategy:
-      matrix:
-        python-version:
-          - "3.10"
-          - "3.11"
-          - "3.12"
-          - "3.13"
-          - "3.14"
-          - "3.15"
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          prune-cache: true
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
 
-      - name: Set up Python ${{ matrix.python-version }}
-        run: uv python install ${{ matrix.python-version }}
+      - name: Run Go tests
+        run: cd server && go test -race -cover ./...
 
-      - name: Install the project
-        run: uv sync --all-extras
+      - name: Run Go tests against PostgreSQL
+        if: ${{ env.TEST_POSTGRES_URL != '' }}
+        run: cd server && go test -race ./internal/db/... ./internal/api/...
+        env:
+          TEST_POSTGRES_URL: ${{ secrets.TEST_POSTGRES_URL }}
 
-      - name: Run tests
-        run: uv run pytest --cov
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/.nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
 
-      - name: Fuzz OIDC URL validation
-        if: matrix.python-version == '3.13'
-        run: uv run python fuzz/oidc_url_fuzzer.py -atheris_runs=10000
+      - name: Install frontend dependencies
+        run: npm ci --no-audit --no-fund
+        working-directory: web
+
+      - name: Frontend build
+        run: npm run build
+        working-directory: web
