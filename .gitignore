@@ -9,7 +9,7 @@ web/dist/
 coverage.out
 /tmp/
 
-### Python (historical; the rewrite removed the Python app) ###
+# Legacy Python artifacts (the rewrite removed the Python app)
 __pycache__/
 *.py[cod]
 .env
@@ -19,4 +19,4 @@ __pycache__/
 .cache
 .coverage
 htmlcov/
-db/
+
