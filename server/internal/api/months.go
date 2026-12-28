@@ -771,7 +771,8 @@ func (s *Server) handleMonthDetailsPOST(w http.ResponseWriter, r *http.Request) 
 	}
 
 	redirect := func() {
-		http.Redirect(w, r, "/months/"+intToString(int(monthID)), http.StatusFound)
+		// FormatInt avoids a narrowing int64→int conversion on 32-bit builds.
+		http.Redirect(w, r, "/months/"+strconv.FormatInt(monthID, 10), http.StatusFound)
 	}
 	flashErrors := func(label string, fe fieldErrors) {
 		var messages []string

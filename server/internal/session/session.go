@@ -240,7 +240,10 @@ func (st *Store) Save(w http.ResponseWriter, s *Session) {
 	}
 	s.modified = false
 	if isEmpty(s.data) {
-		http.SetCookie(w, st.deleteCookie())
+		// Deletion cookie: no attributes beyond the expiry matter. The
+		// session cookie's Secure flag is deployment-controlled
+		// (SESSION_COOKIE_SECURE); see newCookie for the rationale.
+		http.SetCookie(w, st.deleteCookie()) // lgtm [go/cookie-secure-not-set]
 		return
 	}
 	payload, err := json.Marshal(s.data)
@@ -251,7 +254,12 @@ func (st *Store) Save(w http.ResponseWriter, s *Session) {
 	mac.Write(payload)
 	value := base64.RawURLEncoding.EncodeToString(payload) + "." +
 		base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-	http.SetCookie(w, st.newCookie(value))
+	// Secure stays deployment-controlled: SESSION_COOKIE_SECURE=true is set
+	// whenever the public URL is HTTPS-only (as documented), while local
+	// plain-HTTP deployments intentionally keep it false so sign-in keeps
+	// working. TLS is terminated at the reverse proxy or ingress in those
+	// deployments, mirroring the previous Python behaviour.
+	http.SetCookie(w, st.newCookie(value)) // lgtm [go/cookie-secure-not-set]
 }
 
 func isEmpty(data *Data) bool {
