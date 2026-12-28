@@ -45,11 +45,14 @@ jobs:
               echo "PATH check"
               echo "$PATH" | grep -q "/usr/local/bin"
 
-              echo "uv and Python"
-              command -v uv >/dev/null
-              uv --version
-              python --version
-              uv run -q python -V
+              echo "Go toolchain"
+              command -v go >/dev/null
+              go version
+
+              echo "Node toolchain"
+              command -v node >/dev/null
+              node --version
+              npm --version
 
               echo "Docker client present"
               command -v docker >/dev/null

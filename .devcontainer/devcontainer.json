@@ -4,19 +4,19 @@
     "dockerfile": "Dockerfile"
   },
   "features": {
-    "ghcr.io/devcontainers/features/common-utils:2": {},
-    "ghcr.io/devcontainers/features/github-cli:1": {},
-    "ghcr.io/devcontainers/features/python:1": {
-      "version": "3.15"
+    "ghcr.io/devcontainers/features/common-utils:2": {
+      "username": "vscode"
     },
+    "ghcr.io/devcontainers/features/github-cli:1": {},
+    "ghcr.io/devcontainers/features/go:1": {},
+    "ghcr.io/devcontainers/features/node:1": {},
     "ghcr.io/devcontainers/features/docker-outside-of-docker:1": {}
   },
   "customizations": {
     "vscode": {
       "extensions": [
-        "ms-python.python",
-        "ms-python.vscode-pylance",
-        "charliermarsh.ruff",
+        "golang.go",
+        "dbaeumer.vscode-eslint",
         "GitHub.vscode-github-actions",
         "ms-azuretools.vscode-docker",
         "redhat.vscode-yaml",
@@ -25,25 +25,20 @@
         "EditorConfig.EditorConfig"
       ],
       "settings": {
-        "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python",
-        "python.terminal.activateEnvironment": true,
+        "go.formatTool": "gofmt",
         "editor.formatOnSave": true,
         "files.eol": "\n",
         "files.insertFinalNewline": true,
-        "files.trimTrailingWhitespace": true,
-        "ruff.enable": true
+        "files.trimTrailingWhitespace": true
       }
     }
   },
-  "containerEnv": {
-    "UV_INSTALL_DIR": "/usr/local/bin",
-    "UV_LINK_MODE": "copy"
-  },
+  "containerEnv": {},
   "mounts": [
     "source=/var/run/docker.sock,target=/var/run/docker.sock,type=bind"
   ],
   "remoteUser": "vscode",
-  "forwardPorts": [8484],
-  "postCreateCommand": "uv sync",
-  "postStartCommand": "printf \"\\nRun: uv run gunicorn -w 2 -b 0.0.0.0:7070 app:app\\n\""
+  "forwardPorts": [7070, 5173],
+  "postCreateCommand": "cd server && go mod download && cd ../web && npm ci",
+  "postStartCommand": "printf \"\\nRun: cd server && go run ./cmd/server\\n\""
 }

@@ -1,0 +1,5 @@
+/* Bundled dependencies: Bootstrap 5 + Font Awesome via npm (no CDN), then the
+   dark theme copied from app/static/css/style.css. */
+@import "bootstrap/dist/css/bootstrap.min.css";
+@import "@fortawesome/fontawesome-free/css/all.min.css";
+@import "./style.css";

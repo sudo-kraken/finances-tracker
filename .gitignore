@@ -1,34 +1,22 @@
-### Python ###
-# Byte-compiled / optimized / DLL files
+# Go
+server/webui/dist/assets/
+
+# Node
+node_modules/
+web/dist/
+
+# Test / build artifacts
+coverage.out
+/tmp/
+
+# Legacy Python artifacts (the rewrite removed the Python app)
 __pycache__/
 *.py[cod]
-*$py.class
-
-# Environments
 .env
 .venv
-env/
-venv/
-ENV/
-env.bak/
-venv.bak/
-
-# Distribution / packaging
-dist/
-
-# Unit test / coverage reports
-htmlcov/
-.tox/
-.nox/
-.coverage
-.coverage.*
-.cache
-nosetests.xml
-coverage.xml
-*.cover
-*.py,cover
-.hypothesis/
 .pytest_cache/
-cover/
+.ruff_cache/
+.cache
+.coverage
+htmlcov/
 
-db/
