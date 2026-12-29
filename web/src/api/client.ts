@@ -191,6 +191,11 @@ async function requestJson(path: string, options: RequestOptions = {}): Promise<
 export async function getMe(): Promise<Me> {
   const raw = asRecord(await requestJson("/api/me"));
   const oidcRaw = asRecord(raw?.oidc);
+  const flashRaw = asRecord(raw?.flash);
+  const flashMessage = optStr(flashRaw, ["message"]);
+  const rawCategory = str(flashRaw, ["category"], "info");
+  const isCategory = (value: string): value is NonNullable<Me["flash"]>["category"] =>
+    value === "error" || value === "warning" || value === "success" || value === "info";
   const me: Me = {
     authenticated: bool(raw, ["authenticated"]),
     userId: optNum(raw, ["userId", "user_id"]),
@@ -203,6 +208,10 @@ export async function getMe(): Promise<Me> {
     },
     registrationOpen: bool(raw, ["registrationOpen", "registration_open"], true),
     localLoginEnabled: bool(raw, ["localLoginEnabled", "local_login_enabled"], true),
+    flash:
+      flashMessage !== null
+        ? { message: flashMessage, category: isCategory(rawCategory) ? rawCategory : "info" }
+        : null,
   };
   setCsrfToken(me.csrfToken);
   return me;

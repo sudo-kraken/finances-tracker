@@ -45,7 +45,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     setToasts((previous) => [...previous, { id, message, category }]);
   }, []);
 
-  const value = useMemo<ToastApi>(() => ({ notify, toasts, dismiss }), [notify, toasts, dismiss]);
+  // notify and dismiss are stable, so the context value never changes when
+  // toasts arrive; consumers that only call notify (AuthProvider) keep their
+  // effects from re-running. ToastContainer still re-renders because the
+  // provider itself re-renders on every toast change.
+  const value = useMemo<ToastApi>(() => ({ notify, toasts, dismiss }), [notify, dismiss]);
 
   return <ToastContext.Provider value={value}>{children}</ToastContext.Provider>;
 }
