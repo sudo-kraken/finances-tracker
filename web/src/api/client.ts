@@ -236,9 +236,9 @@ export async function logout(): Promise<void> {
 
 /**
  * POST to a page endpoint (OIDC login/link/disconnect) that answers with a
- * redirect. The redirect is followed transparently by fetch, so when the
- * final URL differs we send the browser there (window.location), matching the
- * original form-submit behaviour. JSON bodies are honoured when returned.
+ * redirect. Browser navigation through the provider is cross-origin, which
+ * fetch cannot follow, so JSON callers receive the target in `redirect` and
+ * navigate themselves; legacy 302 responses are still honoured.
  */
 export async function postFollowRedirect(path: string): Promise<void> {
   const response = await fetch(path, {
@@ -249,18 +249,20 @@ export async function postFollowRedirect(path: string): Promise<void> {
   if (!response.ok) {
     const record = asRecord(await safeJson(response));
     throw new ApiError(
-      str(record, ["error"], `The request failed (${response.status}).`),
+      str(record, ["error", "message"], `The request failed (${response.status}).`),
       response.status,
       normalizeFieldErrors(record?.fieldErrors ?? null),
     );
   }
-  if (response.redirected && response.url) {
-    window.location.href = response.url;
-    return;
-  }
   const payload = asRecord(await safeJson(response));
   const redirect = optStr(payload, ["redirect", "redirectUrl", "redirect_url"]);
-  if (redirect) window.location.href = redirect;
+  if (redirect) {
+    window.location.href = redirect;
+    return;
+  }
+  if (response.redirected && response.url) {
+    window.location.href = response.url;
+  }
 }
 
 // ---------------------------------------------------------------------------
