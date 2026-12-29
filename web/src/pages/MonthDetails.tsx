@@ -236,12 +236,15 @@ export default function MonthDetails() {
       const rendered: Rect = { x: saved.x, y: saved.y, width: saved.width, height: saved.height };
       if (placed.some((item) => overlaps(rendered, item, 0))) {
         // True overlap (two cards occupy the same space): relocate this card
-        // into free space within the visible workspace and keep the fix.
+        // visually into free space within the visible workspace. This is a
+        // DISPLAY-ONLY adjustment (the original template behaved the same
+        // way) — the normaliser never writes, so the stored layout can never
+        // be rewritten by loading the page. The user fixes overlaps by
+        // dragging, which persists through the normal drag path.
         const open = findOpenPosition(saved.width, saved.height, placed, canvasWidth);
         applyGeometry(card, open.x, open.y, saved.width, saved.height);
         rendered.x = open.x;
         rendered.y = open.y;
-        if (Number.isFinite(accountId) && accountId > 0) void persistCard(card);
       }
       placed.push(rendered);
 
@@ -260,7 +263,9 @@ export default function MonthDetails() {
     });
 
     resizeCanvasToContents();
-  }, [applyGeometry, commitGeometry, getWorkspaceWidth, persistCard, resizeCanvasToContents]);
+    // persistCard is deliberately absent: the normaliser is display-only and
+    // never writes, so loading a month can never rewrite the saved layout.
+  }, [applyGeometry, commitGeometry, getWorkspaceWidth, resizeCanvasToContents]);
 
   // interact.js wiring: drag via grip handle with 50px snap + parent
   // restriction; resize right/bottom edges with 50px snapSize. Runs once per
