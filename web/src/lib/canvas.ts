@@ -7,6 +7,8 @@ export const GAP = 16;
 export const MIN_CARD_WIDTH = 400;
 export const MIN_CARD_HEIGHT = 350;
 export const MAX_CARD_HEIGHT = 1200;
+/** Mirror of the server's layout bound: x + width must stay within this. */
+export const MAX_LAYOUT_WIDTH = 10000;
 export const DESKTOP_QUERY = "(min-width: 768px)";
 
 export interface Rect {
