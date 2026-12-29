@@ -159,7 +159,16 @@ func (s *Server) startAuthorizationRedirect(w http.ResponseWriter, r *http.Reque
 	if action == "link" {
 		prompt = "login"
 	}
-	http.Redirect(w, r, s.oidc.AuthorizeURL(discovery, flow.State, flow.Nonce, flow.CodeVerifier, prompt), http.StatusFound)
+	authorizeURL := s.oidc.AuthorizeURL(discovery, flow.State, flow.Nonce, flow.CodeVerifier, prompt)
+	if wantsJSON(r) {
+		// The SPA cannot follow this redirect with fetch: the provider is
+		// cross-origin and would fail CORS before the browser navigates.
+		// Hand the authorize URL back and let the SPA navigate itself.
+		writeJSON(w, http.StatusOK, map[string]any{"redirect": authorizeURL})
+		s.sessions.Save(w, sess)
+		return
+	}
+	http.Redirect(w, r, authorizeURL, http.StatusFound)
 	s.sessions.Save(w, sess)
 }
 
@@ -171,6 +180,10 @@ func (s *Server) handleOidcLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	sess := sessionFrom(r)
 	if sess.Authenticated() {
+		if wantsJSON(r) {
+			writeJSON(w, http.StatusOK, map[string]any{"redirect": "/months"})
+			return
+		}
 		http.Redirect(w, r, "/months", http.StatusFound)
 		return
 	}

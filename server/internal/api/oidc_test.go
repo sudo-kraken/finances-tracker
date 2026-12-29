@@ -511,3 +511,50 @@ func TestOIDCOnlyFullFlow(t *testing.T) {
 		t.Fatalf("link under OIDC-only: %d %s", resp.StatusCode, data)
 	}
 }
+
+// TestOIDCLoginJSONRedirect: the SPA cannot follow the cross-origin provider
+// redirect with fetch, so JSON callers must receive the authorize URL to
+// navigate to, and the flow must still complete through the callback.
+func TestOIDCLoginJSONRedirect(t *testing.T) {
+	claims := map[string]any{
+		"iss":                "issuer",
+		"sub":                "subject-json",
+		"email":              "json@example.com",
+		"preferred_username": "Json User",
+	}
+	_, _, c := startOIDC(t, claims, func(cfg *config.Config) { cfg.OIDCAutoProvision = true })
+
+	resp, data := c.do("POST", "/auth/oidc/login", nil, map[string]string{
+		"X-CSRFToken": c.csrf(),
+		"Accept":      "application/json",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /auth/oidc/login status = %d, want 200 with body %s", resp.StatusCode, data)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(data, &payload); err != nil {
+		t.Fatalf("body = %s: %v", data, err)
+	}
+	redirect, _ := payload["redirect"].(string)
+	if redirect == "" {
+		t.Fatalf("redirect missing from %v", payload)
+	}
+	authorize, err := url.Parse(redirect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q := authorize.Query(); q.Get("client_id") != "test-client" ||
+		q.Get("code_challenge_method") != "S256" ||
+		q.Get("state") == "" ||
+		q.Get("nonce") == "" {
+		t.Fatalf("authorize params wrong: %v", q)
+	}
+
+	resp, data = runCallback(t, c, authorize.Query().Get("state"))
+	if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != "/months" {
+		t.Fatalf("callback: %d %s → %q", resp.StatusCode, data, resp.Header.Get("Location"))
+	}
+	if me := c.me(); me["authenticated"] != true {
+		t.Fatalf("me after JSON login = %v", me)
+	}
+}
