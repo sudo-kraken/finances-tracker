@@ -318,6 +318,24 @@ func (c *Client) FetchUserinfo(ctx context.Context, discovery *Discovery, token 
 		if err := json.Unmarshal(body, &claims); err != nil {
 			return nil, err
 		}
+		// Many providers (Pocket ID among them) scope userinfo claims to the
+		// requested scopes and do not include "iss" in the response; the
+		// issuer travels in the id_token and, since RFC 9207, in the
+		// authorization response instead. Supplement it: prefer the id_token's
+		// iss so a mismatch still fails ValidateIdentity, and only fall back
+		// to the configured issuer when neither source reports one — the
+		// endpoints come from this issuer's own discovery document over TLS,
+		// and the subject check remains the identity gate.
+		if _, ok := claims["iss"]; !ok {
+			if idClaims, err := ParseIDTokenClaims(token.IDToken); err == nil {
+				if issuer, ok := idClaims["iss"].(string); ok {
+					claims["iss"] = issuer
+				}
+			}
+			if _, ok := claims["iss"]; !ok {
+				claims["iss"] = c.IssuerURL
+			}
+		}
 		return claims, nil
 	}
 	if token.IDToken != "" {
