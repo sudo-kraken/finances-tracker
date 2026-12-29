@@ -94,6 +94,22 @@ jobs:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
 
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/.nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build the frontend bundle for the Go tests
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          rm -rf ../server/webui/dist
+          mkdir -p ../server/webui/dist
+          cp -r dist/* ../server/webui/dist/
+        working-directory: web
+
       - name: Run Go tests
         run: cd server && go test -race -cover ./...
 
