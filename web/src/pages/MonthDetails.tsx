@@ -31,6 +31,7 @@ import {
   DESKTOP_QUERY,
   GAP,
   MAX_CARD_HEIGHT,
+  MAX_LAYOUT_WIDTH,
   MIN_CARD_HEIGHT,
   MIN_CARD_WIDTH,
   clamp,
@@ -197,11 +198,13 @@ export default function MonthDetails() {
   );
 
   /**
-   * Port of normalizeDesktopLayout(): clamp, overlap-resolve, apply, commit.
-   * Cards the resolver had to relocate (overlap or clamped geometry) are
-   * persisted so the layout you see on load becomes the layout you keep —
-   * otherwise every reload recomputes the same relocation and saved
-   * positions appear to reset.
+   * Load-time layout: render every card exactly as saved. The canvas scrolls,
+   * so a layout arranged on a wider window stays intact on a narrower one —
+   * clamping or resizing cards to fit the viewport rewrote the arrangement on
+   * every load and made saved positions appear to reset. The only
+   * intervention is for cards that genuinely overlap (possible through manual
+   * drags): the later card is relocated into free space and that relocation
+   * is persisted, so the rendered layout and the stored one never diverge.
    */
   const normalizeDesktopLayout = useCallback(() => {
     const canvas = canvasRef.current;
@@ -219,48 +222,40 @@ export default function MonthDetails() {
     const placed: Rect[] = [];
 
     cards.forEach((card) => {
-      const original = {
+      const saved = {
         x: numberValue(card.dataset.layoutX),
         y: numberValue(card.dataset.layoutY),
         width: numberValue(card.dataset.layoutWidth, MIN_CARD_WIDTH),
         height: numberValue(card.dataset.layoutHeight, MIN_CARD_HEIGHT),
       };
-      const width = clamp(original.width, MIN_CARD_WIDTH, canvasWidth);
-      const height = clamp(original.height, MIN_CARD_HEIGHT, MAX_CARD_HEIGHT);
-      let x = clamp(original.x, 0, canvasWidth - width);
-      let y = Math.max(0, original.y);
-
-      const candidate = { x, y, width, height };
-      const hasOverlap = placed.some((item) => overlaps(candidate, item, 0));
-      if (hasOverlap) {
-        const open = findOpenPosition(width, height, placed, canvasWidth);
-        x = open.x;
-        y = open.y;
-      }
-
-      applyGeometry(card, x, y, width, height);
-      placed.push({ x, y, width, height });
-
       const accountId = Number(card.dataset.accountId);
+
+      // Render exactly what is stored.
+      applyGeometry(card, saved.x, saved.y, saved.width, saved.height);
+
+      const rendered: Rect = { x: saved.x, y: saved.y, width: saved.width, height: saved.height };
+      if (placed.some((item) => overlaps(rendered, item, 0))) {
+        // True overlap (two cards occupy the same space): relocate this card
+        // into free space within the visible workspace and keep the fix.
+        const open = findOpenPosition(saved.width, saved.height, placed, canvasWidth);
+        applyGeometry(card, open.x, open.y, saved.width, saved.height);
+        rendered.x = open.x;
+        rendered.y = open.y;
+        if (Number.isFinite(accountId) && accountId > 0) void persistCard(card);
+      }
+      placed.push(rendered);
+
       if (Number.isFinite(accountId) && accountId > 0) {
-        const moved =
-          Math.round(x) !== Math.round(original.x) ||
-          Math.round(y) !== Math.round(original.y) ||
-          Math.round(width) !== Math.round(original.width) ||
-          Math.round(height) !== Math.round(original.height);
         commitGeometry(accountId, {
-          x: Math.round(x),
-          y: Math.round(y),
-          width: Math.round(width),
-          height: Math.round(height),
-          layoutX: numberValue(card.dataset.layoutX),
-          layoutY: numberValue(card.dataset.layoutY),
-          layoutWidth: numberValue(card.dataset.layoutWidth, MIN_CARD_WIDTH),
-          layoutHeight: numberValue(card.dataset.layoutHeight, MIN_CARD_HEIGHT),
+          x: Math.round(rendered.x),
+          y: Math.round(rendered.y),
+          width: Math.round(rendered.width),
+          height: Math.round(rendered.height),
+          layoutX: saved.x,
+          layoutY: saved.y,
+          layoutWidth: saved.width,
+          layoutHeight: saved.height,
         });
-        // Persist resolver relocations so the server layout matches the
-        // rendered one; cards already in place are left untouched.
-        if (moved) void persistCard(card);
       }
     });
 
@@ -287,19 +282,18 @@ export default function MonthDetails() {
             targets: [interact.createSnapGrid({ x: 50, y: 50 })],
             range: 10,
           }),
-          interact.modifiers.restrictRect({
-            restriction: "parent",
-            endOnly: false,
-          }),
         ],
         listeners: {
           move(event) {
             const target = event.target as HTMLElement;
-            const workspaceWidth = getWorkspaceWidth();
+            // Drag within the content extent (the visible workspace or the
+            // rightmost card edge), not just the viewport: layouts arranged
+            // on a wider window keep working on a narrower one.
+            const contentWidth = Math.max(getWorkspaceWidth(), canvas.scrollWidth);
             const x = clamp(
               numberValue(target.dataset.x) + event.dx,
               0,
-              workspaceWidth - target.offsetWidth,
+              contentWidth - target.offsetWidth,
             );
             const y = clamp(
               numberValue(target.dataset.y) + event.dy,
@@ -334,8 +328,7 @@ export default function MonthDetails() {
             const target = event.target as HTMLElement;
             const x = numberValue(target.dataset.x);
             const y = numberValue(target.dataset.y);
-            const workspaceWidth = getWorkspaceWidth();
-            const width = clamp(event.rect.width, MIN_CARD_WIDTH, workspaceWidth - x);
+            const width = clamp(event.rect.width, MIN_CARD_WIDTH, MAX_LAYOUT_WIDTH - x);
             const height = clamp(event.rect.height, MIN_CARD_HEIGHT, MAX_CARD_HEIGHT);
             applyGeometry(target, x, y, width, height);
             resizeCanvasToContents();

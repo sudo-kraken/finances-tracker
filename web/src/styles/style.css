@@ -440,7 +440,9 @@ h5,
   position: relative;
   width: 100%;
   min-height: var(--canvas-min-height, 45rem);
-  overflow: hidden;
+  /* Saved layouts render verbatim: a workspace arranged on a wider window
+     scrolls here instead of being clamped or resized on load. */
+  overflow: auto;
   border: 1px solid rgba(255, 255, 255, 0.11);
   border-radius: 0.8rem;
   background-color: rgba(9, 12, 14, 0.32);
@@ -459,7 +461,6 @@ h5,
   flex-direction: column;
   min-width: 25rem;
   min-height: 21.875rem;
-  max-width: 100%;
   margin: 0;
   padding: 0;
   overflow: hidden;
