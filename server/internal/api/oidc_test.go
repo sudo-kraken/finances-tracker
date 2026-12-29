@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -21,9 +23,10 @@ import (
 // mockProvider is a minimal OpenID Connect provider: discovery, token
 // exchange (client_secret_basic) and userinfo.
 type mockProvider struct {
-	t      *testing.T
-	server *httptest.Server
-	issuer string
+	challenge string
+	t         *testing.T
+	server    *httptest.Server
+	issuer    string
 
 	mu           sync.Mutex
 	tokens       map[string]map[string]any // access token → userinfo claims
@@ -56,6 +59,11 @@ func newMockProvider(t *testing.T, claims map[string]any) *mockProvider {
 
 func (p *mockProvider) handle(w http.ResponseWriter, r *http.Request, claims map[string]any) {
 	switch {
+	case r.URL.Path == "/authorize":
+		p.mu.Lock()
+		p.challenge = r.URL.Query().Get("code_challenge")
+		p.mu.Unlock()
+		http.Error(w, "authorize is driven by the browser", http.StatusNotImplemented)
 	case r.URL.Path == "/.well-known/openid-configuration":
 		writeJSON(w, http.StatusOK, map[string]any{
 			"issuer":                 p.issuer,
@@ -92,8 +100,17 @@ func (p *mockProvider) handleToken(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid grant", http.StatusBadRequest)
 		return
 	}
-	if r.Form.Get("code_verifier") == "" {
+	verifier := r.Form.Get("code_verifier")
+	if verifier == "" {
 		http.Error(w, "missing code_verifier", http.StatusBadRequest)
+		return
+	}
+	// S256: BASE64URL(SHA256(ASCII(verifier))) without padding, exactly as
+	// RFC 7636 defines it; a wrong computation fails here like a real
+	// provider would.
+	digest := sha256.Sum256([]byte(verifier))
+	if base64.RawURLEncoding.EncodeToString(digest[:]) != p.challenge {
+		http.Error(w, "PKCE verification failed", http.StatusBadRequest)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -207,6 +224,13 @@ func startAuthorization(t *testing.T, c *client, path string) (*url.URL, string)
 	parsed, err := url.Parse(location)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Visit the provider authorize endpoint like a browser would, so the mock
+	// captures the code_challenge and verifies PKCE at token exchange.
+	if respAuthorize, err := c.http.Get(parsed.String()); err != nil {
+		t.Fatal(err)
+	} else {
+		respAuthorize.Body.Close()
 	}
 	return parsed, parsed.Query().Get("state")
 }
@@ -542,6 +566,13 @@ func TestOIDCLoginJSONRedirect(t *testing.T) {
 	authorize, err := url.Parse(redirect)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Visit the provider like a browser so the mock captures the PKCE
+	// challenge for the token exchange.
+	if respAuthorize, err := c.http.Get(authorize.String()); err != nil {
+		t.Fatal(err)
+	} else {
+		respAuthorize.Body.Close()
 	}
 	if q := authorize.Query(); q.Get("client_id") != "test-client" ||
 		q.Get("code_challenge_method") != "S256" ||

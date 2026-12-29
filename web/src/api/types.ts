@@ -15,6 +15,8 @@ export interface Me {
   };
   registrationOpen: boolean;
   localLoginEnabled: boolean;
+  /** One-shot server flash (Flask-style message surfaced by the backend). */
+  flash: { message: string; category: "error" | "warning" | "success" | "info" } | null;
 }
 
 /** GET /api/months */
