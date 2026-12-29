@@ -48,7 +48,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   // notify and dismiss are stable, so the context value never changes when
   // toasts arrive; consumers that only call notify (AuthProvider) keep their
   // effects from re-running. ToastContainer still re-renders because the
-  // provider itself re-renders on every toast change.
+  // provider itself re-renders on every toast change. toasts is deliberately
+  // excluded from the dependency array.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   const value = useMemo<ToastApi>(() => ({ notify, toasts, dismiss }), [notify, dismiss]);
 
   return <ToastContext.Provider value={value}>{children}</ToastContext.Provider>;

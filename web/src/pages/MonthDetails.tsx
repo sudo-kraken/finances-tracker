@@ -196,7 +196,13 @@ export default function MonthDetails() {
     [commitGeometry],
   );
 
-  /** Port of normalizeDesktopLayout(): clamp, overlap-resolve, apply, commit. */
+  /**
+   * Port of normalizeDesktopLayout(): clamp, overlap-resolve, apply, commit.
+   * Cards the resolver had to relocate (overlap or clamped geometry) are
+   * persisted so the layout you see on load becomes the layout you keep —
+   * otherwise every reload recomputes the same relocation and saved
+   * positions appear to reset.
+   */
   const normalizeDesktopLayout = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -237,6 +243,11 @@ export default function MonthDetails() {
 
       const accountId = Number(card.dataset.accountId);
       if (Number.isFinite(accountId) && accountId > 0) {
+        const moved =
+          Math.round(x) !== Math.round(original.x) ||
+          Math.round(y) !== Math.round(original.y) ||
+          Math.round(width) !== Math.round(original.width) ||
+          Math.round(height) !== Math.round(original.height);
         commitGeometry(accountId, {
           x: Math.round(x),
           y: Math.round(y),
@@ -247,11 +258,14 @@ export default function MonthDetails() {
           layoutWidth: numberValue(card.dataset.layoutWidth, MIN_CARD_WIDTH),
           layoutHeight: numberValue(card.dataset.layoutHeight, MIN_CARD_HEIGHT),
         });
+        // Persist resolver relocations so the server layout matches the
+        // rendered one; cards already in place are left untouched.
+        if (moved) void persistCard(card);
       }
     });
 
     resizeCanvasToContents();
-  }, [applyGeometry, commitGeometry, getWorkspaceWidth, resizeCanvasToContents]);
+  }, [applyGeometry, commitGeometry, getWorkspaceWidth, persistCard, resizeCanvasToContents]);
 
   // interact.js wiring: drag via grip handle with 50px snap + parent
   // restriction; resize right/bottom edges with 50px snapSize. Runs once per
