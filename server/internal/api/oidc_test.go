@@ -28,13 +28,15 @@ type mockProvider struct {
 	server    *httptest.Server
 	issuer    string
 
-	mu           sync.Mutex
-	tokens       map[string]map[string]any // access token → userinfo claims
-	codes        map[string]string         // authorization code → access token
-	failToken    bool
-	failUserInfo bool
-	clientID     string
-	clientSecret string
+	mu              sync.Mutex
+	tokens          map[string]map[string]any // access token → userinfo claims
+	codes           map[string]string         // authorization code → access token
+	failToken       bool
+	failUserInfo    bool
+	omitUserinfoIss bool // userinfo response without "iss" (Pocket ID shape)
+	idToken         string
+	clientID        string
+	clientSecret    string
 }
 
 func newMockProvider(t *testing.T, claims map[string]any) *mockProvider {
@@ -113,10 +115,14 @@ func (p *mockProvider) handleToken(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "PKCE verification failed", http.StatusBadRequest)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	response := map[string]any{
 		"access_token": "test-access-token",
 		"token_type":   "Bearer",
-	})
+	}
+	if p.idToken != "" {
+		response["id_token"] = p.idToken
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (p *mockProvider) handleUserinfo(w http.ResponseWriter, r *http.Request, claims map[string]any) {
@@ -140,6 +146,10 @@ func (p *mockProvider) handleUserinfo(w http.ResponseWriter, r *http.Request, cl
 			effective[key] = value
 		}
 		effective["iss"] = p.issuer
+	}
+	if p.omitUserinfoIss {
+		// Mirror providers whose scoped userinfo response carries no "iss".
+		delete(effective, "iss")
 	}
 	writeJSON(w, http.StatusOK, effective)
 }
@@ -239,6 +249,72 @@ func runCallback(t *testing.T, c *client, state string) (*http.Response, []byte)
 	t.Helper()
 	resp, data := c.do("GET", fmt.Sprintf("/auth/oidc/callback?code=test-code&state=%s", url.QueryEscape(state)), nil, nil)
 	return resp, data
+}
+
+// fakeIDToken builds an unsigned JWT shaped like a real id_token for the
+// ParseIDTokenClaims decoder.
+func fakeIDToken(iss string) string {
+	encode := func(value any) string {
+		raw, _ := json.Marshal(value)
+		return base64.RawURLEncoding.EncodeToString(raw)
+	}
+	return encode(map[string]any{"alg": "none", "typ": "JWT"}) + "." +
+		encode(map[string]any{"iss": iss, "sub": "id-token-sub"}) + ".signature"
+}
+
+// TestOIDCUserinfoWithoutIssuerClaim: a provider whose scoped userinfo
+// response carries no "iss" (Pocket ID's shape) must still complete sign-in,
+// with the issuer cross-checked against the id_token.
+func TestOIDCUserinfoWithoutIssuerClaim(t *testing.T) {
+	claims := map[string]any{
+		"iss":                "issuer",
+		"sub":                "subject-noiss",
+		"email":              "noiss@example.com",
+		"preferred_username": "No Iss",
+	}
+	provider, _, c := startOIDC(t, claims, func(cfg *config.Config) { cfg.OIDCAutoProvision = true })
+	provider.omitUserinfoIss = true
+	provider.idToken = fakeIDToken(provider.issuer)
+
+	authorizeURL, state := startAuthorization(t, c, "/auth/oidc/login")
+	if authorizeURL.Query().Get("iss") != "" {
+		t.Fatal("unexpected iss in the authorize URL")
+	}
+	resp, data := runCallback(t, c, state)
+	if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != "/months" {
+		t.Fatalf("callback: %d %s → %q", resp.StatusCode, data, resp.Header.Get("Location"))
+	}
+	if me := c.me(); me["authenticated"] != true {
+		t.Fatalf("me after login = %v", me)
+	}
+}
+
+// TestOIDCIDTokenIssuerMismatch: when neither the userinfo response nor the
+// id_token confirms the configured issuer, sign-in must fail.
+func TestOIDCIDTokenIssuerMismatch(t *testing.T) {
+	claims := map[string]any{
+		"iss":                "issuer",
+		"sub":                "subject-mismatch",
+		"email":              "mismatch@example.com",
+		"preferred_username": "Mismatch",
+	}
+	provider, _, c := startOIDC(t, claims, func(cfg *config.Config) { cfg.OIDCAutoProvision = true })
+	provider.omitUserinfoIss = true
+	provider.idToken = fakeIDToken("https://evil.example.com")
+
+	_, state := startAuthorization(t, c, "/auth/oidc/login")
+	resp, data := runCallback(t, c, state)
+	if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != "/login" {
+		t.Fatalf("callback: %d %s → %q", resp.StatusCode, data, resp.Header.Get("Location"))
+	}
+	me := c.me() // consumes the flash
+	if me["authenticated"] != false {
+		t.Fatalf("me after failed login = %v", me)
+	}
+	flash, _ := me["flash"].(map[string]any)
+	if msg, _ := flash["message"].(string); msg != "Identity provider sign-in failed. Please try again." {
+		t.Fatalf("flash = %v", me["flash"])
+	}
 }
 
 func TestOIDCLoginAutoProvision(t *testing.T) {
